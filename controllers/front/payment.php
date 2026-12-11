@@ -103,9 +103,11 @@ class VoucherlyPaymentModuleFrontController extends ModuleFrontController
             }
         }
 
-        $request->customerFirstName = (string) $customer->firstname;
-        $request->customerLastName = (string) $customer->lastname;
-        $request->customerEmail = (string) $customer->email;
+        $paymentCustomer = new VoucherlyApi\Request\CreatePaymentRequestCustomer();
+        $paymentCustomer->firstName = (string) $customer->firstname;
+        $paymentCustomer->lastName = (string) $customer->lastname;
+        $paymentCustomer->email = (string) $customer->email;
+        $request->customer = $paymentCustomer;
 
         $redirectUrl = urldecode($this->context->link->getModuleLink(
             $this->module->name,
@@ -219,7 +221,7 @@ class VoucherlyPaymentModuleFrontController extends ModuleFrontController
 
         foreach ($cart->getCartRules() as $rule) {
             if ($rule['value_real'] > 0) {
-                $discount = new VoucherlyApi\Model\PaymentDiscount();
+                $discount = new VoucherlyApi\Request\PaymentDiscountRequest();
                 $discount->discountName = $rule['name'];
                 $discount->discountDescription = $rule['description'];
                 $discount->amount = (int) round($rule['value_real'] * 100);

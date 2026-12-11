@@ -6,6 +6,7 @@
 - Option to hide the logos of the payment methods at checkout
 - New "Categories excluded from meal vouchers" setting: products in these categories are always sent as non-food
 - New `actionVoucherlyPaymentLine` hook to adjust the order lines sent to Voucherly
+- Update voucherly/voucherly-php-sdk to 2.1.0
 
 ## [2.1.0] - 2026-10-01
 
