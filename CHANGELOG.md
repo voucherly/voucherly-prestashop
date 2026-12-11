@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.2.0] - 2026-11-07
+## [2.2.0] - 2026-12-11
 
 - Title and description of the payment method can be changed in the settings, for each language
 - Option to hide the logos of the payment methods at checkout
