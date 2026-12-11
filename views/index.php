@@ -1,5 +1,4 @@
 <?php
-
 /**
  * Copyright (C) 2024 Voucherly
  *

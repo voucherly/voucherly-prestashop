@@ -1,5 +1,4 @@
 <?php
-
 // Development helper run by scripts/ps-setup.sh inside the PrestaShop container.
 if (PHP_SAPI !== 'cli') {
     exit(1);

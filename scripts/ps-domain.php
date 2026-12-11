@@ -1,5 +1,4 @@
 <?php
-
 // Development helper run by scripts/ps-tunnel.sh inside the PrestaShop container: php ps-domain.php <host> <http|https>.
 if (PHP_SAPI !== 'cli' || 3 !== $argc) {
     exit(1);
