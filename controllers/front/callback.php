@@ -1,5 +1,4 @@
 <?php
-
 /**
  * Copyright (C) 2024 Voucherly
  *
@@ -141,10 +140,10 @@ class VoucherlyCallbackModuleFrontController extends ModuleFrontController
         /*
          * Restore the context from the $cart_id & the $customer_id to process the validation properly.
          */
-        Context::getContext()->cart = $cart;
-        Context::getContext()->customer = $customer;
-        Context::getContext()->currency = $currency;
-        Context::getContext()->language = new Language((int) $customer->id_lang);
+        $this->context->cart = $cart;
+        $this->context->customer = $customer;
+        $this->context->currency = $currency;
+        $this->context->language = new Language((int) $customer->id_lang);
 
         $this->module->validateOrder(
             (int) $cart->id,
