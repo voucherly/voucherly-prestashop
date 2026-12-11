@@ -1,6 +1,6 @@
 {
     "name": "voucherly/voucherly-prestashop",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "type": "prestashop-module",
     "authors": [
         {
@@ -22,7 +22,7 @@
         }
     },
     "require": {
-        "voucherly/voucherly-php-sdk": "^2.0"
+        "voucherly/voucherly-php-sdk": "^2.1"
     },
     "require-dev": {
         "phpstan/phpstan": "^1.12",
