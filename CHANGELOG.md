@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.0] - 2026-12-13
+
+- With a publishable key, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop, also in the One Page Checkout of PrestaShop 9.2
+- Meal vouchers share one "Pay with meal vouchers" row; names, logos and order of the rows come from Voucherly
+- Express methods such as Apple Pay and Google Pay pay in one click with their own button in place of the order button
+- The customer can pay part of the order with meal vouchers and the rest with another Voucherly method, or cancel the payment and get back what was paid; other payment methods are hidden until the order is paid
+- Saved cards are shown inside their row, and can also pay the rest after a partial payment
+- Customers can pay with their Voucherly credit and top it up at checkout
+- Company prepaid allowance, through the new `actionVoucherlyPaymentCompany` hook
+- New `actionVoucherlyPaymentStore` hook to assign the payment to one of the merchant's stores; the checkout shows the payment methods of that store
+- Update voucherly/voucherly-php-sdk to 2.3.0
+
 ## [2.2.0] - 2026-12-11
 
 - Title and description of the payment method can be changed in the settings, for each language
