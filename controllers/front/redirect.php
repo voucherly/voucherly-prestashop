@@ -60,6 +60,13 @@ class VoucherlyRedirectModuleFrontController extends ModuleFrontController
             exit;
         }
 
+        // The component pays one Payment in several transactions: one that leaves it open, paid in part or abandoned at a gateway, sends the customer back to pay the rest.
+        $stored = VoucherlyCartPayment::get((int) ($payment->metadata['cartId'] ?? 0));
+        if (VoucherlyApi\Enum\PaymentStatus::REQUESTED === $payment->status && null !== $stored && $stored['id_payment'] === $payment->id) {
+            Tools::redirect($orderLink);
+            exit;
+        }
+
         if (!Voucherly::isPaidOrConfirmed($payment)) {
             $this->warning[] = $this->module->l('An error occurred during the operation. Don\'t worry, the payment has already been reversed. If you need any assistance, please contact customer service.', 'redirect');
             $this->redirectWithNotifications($orderLink);

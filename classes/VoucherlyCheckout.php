@@ -1,0 +1,868 @@
+<?php
+/**
+ * Copyright (C) 2024 Voucherly
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * @author    Voucherly <info@voucherly.it>
+ * @copyright 2024 Voucherly
+ * @license   https://opensource.org/license/gpl-3-0/ GNU General Public License version 3 (GPL-3.0)
+ */
+if (!defined('_PS_VERSION_')) {
+    exit;
+}
+
+use VoucherlyApi\Enum\LineType;
+use VoucherlyApi\Enum\PaymentMode;
+use VoucherlyApi\Enum\PaymentStatus;
+use VoucherlyApi\Exception\ApiException;
+use VoucherlyApi\Model\CustomerPrepaidBalance;
+use VoucherlyApi\Model\Payment;
+use VoucherlyApi\Request\CreatePaymentRequest;
+use VoucherlyApi\Request\CreatePaymentRequestCompany;
+use VoucherlyApi\Request\CreatePaymentRequestCustomer;
+use VoucherlyApi\Request\CreatePaymentRequestStore;
+use VoucherlyApi\Request\PaymentDiscountRequest;
+use VoucherlyApi\Request\PaymentLineRequest;
+use VoucherlyApi\Request\PaymentLineRequestProduct;
+use VoucherlyApi\Request\RetrieveCustomerParams;
+use VoucherlyApi\Request\RetrieveCustomerPrepaidBalanceParams;
+use VoucherlyApi\Request\UpdatePaymentRequest;
+use VoucherlyApi\Request\UpdatePaymentRequestCustomer;
+
+/**
+ * The checkout paid with the Voucherly.js component: one row per Voucherly payment method, all paying the same Voucherly Payment of the cart.
+ */
+class VoucherlyCheckout
+{
+    public const MEAL_VOUCHER_TYPE = 'MealVoucher';
+
+    public const WALLET_GATEWAY_ID = 'WALLET';
+
+    public const PREPAID_GATEWAY_ID = 'PREPAID';
+
+    /** @var Voucherly */
+    private $module;
+
+    /** @var Context */
+    private $context;
+
+    /** @var array{amount: int|null, voucher: int}|null */
+    private $customerWallet;
+
+    /** @var array{balance: CustomerPrepaidBalance|null}|null */
+    private $customerPrepaidBalance;
+
+    /** @var array{cartId: int, payment: Payment|null}|null */
+    private $paidSessionPayment;
+
+    /** @var array<string, array{configurationId: ?string, gateways: ?string}> the gateway selection of each store, read once per request */
+    private $storeGatewaySelections = [];
+
+    public function __construct(Voucherly $module, Context $context)
+    {
+        $this->module = $module;
+        $this->context = $context;
+    }
+
+    public static function getPublishableKey(): string
+    {
+        return trim((string) Configuration::get(Configuration::get('VOUCHERLY_SANDBOX') ? 'VOUCHERLY_SAND_PK' : 'VOUCHERLY_LIVE_PK'));
+    }
+
+    /**
+     * The checkout rows paid with the component, each with the `paymentGateways.allowed` it passes to it: none without a publishable key for the current environment, and then the single option with the hosted page stays.
+     * Every meal-voucher modality joins one row; every other modality, or gateway without modalities, gets its own.
+     *
+     * @return object[]
+     */
+    public static function getComponentRows(Voucherly $module): array
+    {
+        if ('' === self::getPublishableKey()) {
+            return [];
+        }
+
+        $rows = [];
+        // The customer's credit and company prepaid quota are rows too, as on the hosted page: each shows only to a customer who has some.
+        $gatewaysJson = $module->getCheckout()->getGatewaysJson(Context::getContext()->cart);
+        foreach (Voucherly::getCheckoutGateways($gatewaysJson, [self::WALLET_GATEWAY_ID, self::PREPAID_GATEWAY_ID]) as $gateway) {
+            $methods = $gateway->methods ?? [];
+            if ([] === $methods) {
+                // A Voucherly that gives no checkout labels for the gateway leaves its name and image.
+                $checkoutImages = $gateway->checkoutImages ?? ('' === (string) ($gateway->src ?? '') ? [] : [$gateway->src]);
+                $methods = [(object) ['code' => null, 'type' => $gateway->type ?? '', 'checkoutName' => $gateway->checkoutName ?? $gateway->name, 'checkoutImages' => $checkoutImages, 'isExpress' => false]];
+            }
+
+            // The modality's type decides, not the gateway's: Satispay is Other, its meal vouchers are MealVoucher.
+            foreach ($methods as $method) {
+                if (self::MEAL_VOUCHER_TYPE !== ($method->type ?? '')) {
+                    continue;
+                }
+                if (!isset($rows[self::MEAL_VOUCHER_TYPE])) {
+                    $rows[self::MEAL_VOUCHER_TYPE] = (object) [
+                        'id' => self::MEAL_VOUCHER_TYPE,
+                        'name' => html_entity_decode($module->l('Pay with meal vouchers', 'voucherlycheckout'), ENT_QUOTES, 'UTF-8'),
+                        'allowed' => [self::MEAL_VOUCHER_TYPE],
+                        'icons' => [],
+                        'express' => false,
+                    ];
+                }
+                array_push($rows[self::MEAL_VOUCHER_TYPE]->icons, ...(array) ($method->checkoutImages ?? []));
+            }
+
+            // Name and images come from Voucherly, by the rule its component uses for its own rows: no image means none, never the gateway's.
+            foreach ($methods as $method) {
+                if (self::MEAL_VOUCHER_TYPE === ($method->type ?? '')) {
+                    continue;
+                }
+
+                $code = isset($method->code) && '' !== (string) $method->code ? (string) $method->code : null;
+                $id = null === $code ? $gateway->id : $gateway->id . '_' . $code;
+                $rows[$id] = (object) [
+                    'id' => $id,
+                    'name' => (string) ($method->checkoutName ?? $gateway->name),
+                    'allowed' => [null === $code ? $gateway->id : $gateway->id . ':' . $code],
+                    'icons' => array_values((array) ($method->checkoutImages ?? [])),
+                    // Paid with its own button, which opens a sheet or a popup only from the customer's click, so the button takes the place of Place order.
+                    'express' => (bool) ($method->isExpress ?? false),
+                ];
+            }
+        }
+
+        return array_values($rows);
+    }
+
+    public function isRowAvailable($row, Cart $cart): bool
+    {
+        if ([self::WALLET_GATEWAY_ID] === $row->allowed) {
+            // A customer without credit still sees the row, to top it up from the checkout.
+            return null !== $this->getCustomerWalletAmount();
+        }
+
+        if ([self::PREPAID_GATEWAY_ID] === $row->allowed) {
+            return $this->hasPrepaidBalance($cart);
+        }
+
+        return [self::MEAL_VOUCHER_TYPE] !== $row->allowed || $this->hasRemainingVoucherAmount($cart);
+    }
+
+    public function getRowNote($row, Cart $cart): ?string
+    {
+        if ([self::WALLET_GATEWAY_ID] === $row->allowed) {
+            return $this->getWalletNote();
+        }
+
+        if ([self::PREPAID_GATEWAY_ID] === $row->allowed) {
+            return $this->getPrepaidNote($cart);
+        }
+
+        return null;
+    }
+
+    // The Voucherly credit of the logged-in customer, in cents, read once per request; null without a Voucherly customer or when it cannot be read.
+    public function getCustomerWalletAmount(): ?int
+    {
+        if (null === $this->customerWallet) {
+            $this->customerWallet = ['amount' => null, 'voucher' => 0];
+            $customerId = $this->getLoggedVoucherlyCustomerId();
+
+            if ('' !== $customerId) {
+                try {
+                    $params = new RetrieveCustomerParams();
+                    $params->include = ['Wallet'];
+                    $customer = $this->module->getVoucherlyClient()->customers->retrieve($customerId, $params);
+                    $this->customerWallet = [
+                        'amount' => (int) ($customer->wallet->totalAmount ?? 0),
+                        'voucher' => (int) ($customer->wallet->totalVoucherAmount ?? 0),
+                    ];
+                } catch (Exception $ex) {
+                    // Without the balance the credit row is left out, and the customer can still pay with any other method.
+                    PrestaShopLogger::addLog('Voucherly: unable to read the credit of customer ' . $customerId . ': ' . $ex->getMessage(), 2, $ex->getCode(), 'Customer', (int) $this->context->customer->id, true);
+                }
+            }
+        }
+
+        return $this->customerWallet['amount'];
+    }
+
+    public function getWalletNote(): ?string
+    {
+        $amount = $this->getCustomerWalletAmount();
+        if (null === $amount) {
+            return null;
+        }
+
+        // Credit topped up with meal vouchers pays only food products: the note carries the same tag as the balance in Voucherly's own component.
+        $voucherAmount = min((int) ($this->customerWallet['voucher'] ?? 0), $amount);
+        if (0 < $voucherAmount && $voucherAmount === $amount) {
+            return sprintf($this->plain($this->module->l('%s available in meal vouchers, food only', 'voucherlycheckout')), $this->formatAmount($amount));
+        }
+
+        if (0 < $voucherAmount) {
+            return sprintf($this->plain($this->module->l('%1$s available, %2$s of it in meal vouchers, food only', 'voucherlycheckout')), $this->formatAmount($amount), $this->formatAmount($voucherAmount));
+        }
+
+        return sprintf($this->plain($this->module->l('%s available', 'voucherlycheckout')), $this->formatAmount($amount));
+    }
+
+    // The prepaid quota needs the customer's company on the Payment, which only the shop knows, through the actionVoucherlyPaymentCompany hook.
+    public function hasPrepaidBalance(Cart $cart): bool
+    {
+        $balance = $this->getCustomerPrepaidBalance($cart);
+        if (null === $balance || !$balance->paymentGatewayIsActive || null === $balance->policy || !$balance->policy->isActive) {
+            return false;
+        }
+
+        // A policy without an amount has no daily cap.
+        return null === $balance->policy->amount || 0 < (int) $balance->availableAmount;
+    }
+
+    public function getPrepaidNote(Cart $cart): ?string
+    {
+        $balance = $this->getCustomerPrepaidBalance($cart);
+        if (null === $balance || !$this->hasPrepaidBalance($cart) || null === $balance->policy->amount) {
+            return null;
+        }
+
+        return sprintf($this->plain($this->module->l('%s available', 'voucherlycheckout')), $this->formatAmount((int) $balance->availableAmount));
+    }
+
+    // Read by the meal-voucher row: once a partial payment has used up the food amount, meal vouchers cannot pay the rest.
+    public function hasRemainingVoucherAmount(Cart $cart): bool
+    {
+        $payment = $this->getPaidSessionPayment($cart);
+
+        return null === $payment || 0 < min($payment->finalAmount - $payment->paidAmount, $payment->foodAmount - $payment->paidVoucherAmount);
+    }
+
+    // Once part of the cart's Payment is paid, only Voucherly can take the rest: another payment module would charge the whole order again.
+    public function hasPartialPayment(Cart $cart): bool
+    {
+        return null !== $this->getPaidSessionPayment($cart);
+    }
+
+    /**
+     * What is paid and what is left, shown above the payment methods while the cart's Payment is partly paid.
+     *
+     * @return array{message: string, blocked: bool}|null
+     */
+    public function getPaymentNotice(Cart $cart): ?array
+    {
+        $payment = $this->getPaidSessionPayment($cart);
+        $stored = VoucherlyCartPayment::get((int) $cart->id);
+        if (null === $payment || null === $stored) {
+            return null;
+        }
+
+        // Voucherly refuses new lines once part of the Payment is paid, so a changed cart blocks the rows until the customer puts it back or cancels.
+        if ($stored['hash'] !== $this->getCartHash($cart)) {
+            return ['message' => $this->getPaidCartChangedMessage($payment), 'blocked' => true];
+        }
+
+        return ['message' => $this->getPaidMessage($payment), 'blocked' => false];
+    }
+
+    public function getPaidMessage(Payment $payment): string
+    {
+        return sprintf(
+            $this->plain($this->module->l('You already paid %1$s. %2$s is left to pay. Choose how to pay the rest.', 'voucherlycheckout')),
+            $this->formatAmount((int) $payment->paidAmount),
+            $this->formatAmount((int) $payment->finalAmount - (int) $payment->paidAmount)
+        );
+    }
+
+    public function getGatewaysJson(?Cart $cart): ?string
+    {
+        return $this->getGatewaySelection($cart)['gateways'];
+    }
+
+    /**
+     * The gateways the checkout lists and the configuration they belong to, which the cart's Payment is created on, so the customer pays with one of the rows shown even if the merchant switches configuration meanwhile.
+     * A store's Payments use the configuration the store resolves to, so the list follows the store of the cart; configurationId is null when Voucherly did not resolve it for that store.
+     *
+     * @return array{configurationId: ?string, gateways: ?string}
+     */
+    public function getGatewaySelection(?Cart $cart): array
+    {
+        $store = null !== $cart && Validate::isLoadedObject($cart) ? $this->getPaymentStore($cart) : null;
+        $storeQuery = self::getStoreQuery($store);
+        $gatewaysJson = Configuration::get('VOUCHERLY_GATEWAYS');
+        if (null === $storeQuery) {
+            // A store the API cannot look up may have a configuration of its own, which only the Payment's own resolution picks.
+            $configurationId = null === $store ? (string) Configuration::get('VOUCHERLY_GATEWAYS_CONFIGURATION') : '';
+
+            return ['configurationId' => '' === $configurationId ? null : $configurationId, 'gateways' => false === $gatewaysJson ? null : (string) $gatewaysJson];
+        }
+
+        $storeKey = md5((string) json_encode($storeQuery));
+        if (isset($this->storeGatewaySelections[$storeKey])) {
+            return $this->storeGatewaySelections[$storeKey];
+        }
+
+        $selection = VoucherlyStoreGateways::get($storeKey);
+        if (null === $selection) {
+            try {
+                $list = $this->module->fetchPaymentGatewayList($storeQuery);
+                $selection = [
+                    'configurationId' => Voucherly::getPaymentGatewayConfigurationId($list),
+                    'gateways' => (string) json_encode(Voucherly::formatPaymentGateways($list->items ?? [])),
+                ];
+                // The configuration a store resolves to can change on the dashboard, so its list is read again often.
+                VoucherlyStoreGateways::save($storeKey, $selection['configurationId'], $selection['gateways'], 900);
+            } catch (Exception $ex) {
+                // The default rows could offer gateways the store's Payment does not have, so without the store's own list the checkout keeps the hosted page, which resolves the store itself.
+                PrestaShopLogger::addLog('Voucherly: unable to read the payment gateways of store ' . json_encode($storeQuery) . ': ' . $ex->getMessage(), 3, $ex->getCode(), null, null, true);
+                $selection = ['configurationId' => null, 'gateways' => '[]'];
+                VoucherlyStoreGateways::save($storeKey, null, $selection['gateways'], 300);
+            }
+        }
+
+        return $this->storeGatewaySelections[$storeKey] = $selection;
+    }
+
+    /**
+     * The parameters of GET /v1/payment_gateways that find the store the Payment is created with, or null when there is no store or the API cannot look it up.
+     *
+     * @param CreatePaymentRequestStore|string|null $store
+     *
+     * @return array<string, string>|null
+     */
+    private static function getStoreQuery($store): ?array
+    {
+        if (is_string($store)) {
+            return ['storeId' => $store];
+        }
+
+        if (!$store instanceof CreatePaymentRequestStore) {
+            return null;
+        }
+
+        $query = [];
+        foreach (['externalId1' => 'storeExternalId1', 'externalId2' => 'storeExternalId2'] as $property => $parameter) {
+            $value = trim((string) ($store->{$property} ?? ''));
+            if ('' !== $value) {
+                $query[$parameter] = $value;
+            }
+        }
+
+        return [] === $query ? null : $query;
+    }
+
+    /**
+     * The cart's Payment, created on the first selection of a Voucherly row and kept in line with the cart.
+     *
+     * @param bool $create false when the customer confirms the order: the Payment the component shows must already exist
+     * @param bool $mayUpdate false after a wallet sheet approved the Payment's amount
+     */
+    public function prepareSessionPayment(Cart $cart, Customer $customer, bool $create, bool $mayUpdate = true): ?Payment
+    {
+        $update = $this->getCartPaymentUpdate($cart);
+        if ([] === $update->lines) {
+            throw new UnexpectedValueException('The cart has no products');
+        }
+        $hash = md5((string) json_encode($update));
+        $store = $this->getPaymentStore($cart);
+        $storeKey = $this->getKey($store);
+        $companyKey = $this->getKey($this->getPaymentCompany($cart));
+        $configurationId = $this->getGatewaySelection($cart)['configurationId'];
+        $stored = VoucherlyCartPayment::get((int) $cart->id);
+        $payment = null !== $stored ? $this->retrieveOpenPayment($stored['id_payment']) : null;
+
+        // A customer who signs in after the Payment was created needs a Payment with their own Voucherly customer, which shows their saved cards.
+        if ($create && null !== $payment && 0 === (int) $payment->paidAmount) {
+            $voucherlyCustomerId = VoucherlyUsers::getVoucherlyId((int) $customer->id);
+            if ($stored['id_customer'] !== (int) $customer->id || ('' !== $voucherlyCustomerId && $voucherlyCustomerId !== $payment->customerId)) {
+                $payment = null;
+            }
+        }
+
+        // Voucherly cannot change the company or the payment gateway configuration of a Payment, so a change before anything is paid needs a new Payment.
+        if (null !== $payment && 0 === (int) $payment->paidAmount && ($stored['company_key'] !== $companyKey || $stored['configuration_key'] !== (string) $configurationId)) {
+            if (!$create) {
+                throw new UnexpectedValueException('The company or the payment gateway configuration changed after the Payment was created');
+            }
+            $payment = null;
+        }
+
+        if (null !== $payment) {
+            // Voucherly refuses a new store once part of the Payment is paid, so the Payment keeps the store it was partly paid in.
+            $storeChanged = 0 === (int) $payment->paidAmount && $stored['store_key'] !== $storeKey;
+
+            // The amount also catches a Payment changed outside this checkout, for example from the dashboard.
+            if (!$storeChanged && $stored['hash'] === $hash && $stored['amount'] === (int) $payment->finalAmount) {
+                return $payment;
+            }
+
+            // The customer approved the Payment's amount in a wallet sheet: a different cart must not change what is charged.
+            if (!$mayUpdate) {
+                throw new UnexpectedValueException('The cart no longer matches the Payment approved in the wallet');
+            }
+
+            if ($storeChanged) {
+                if ($store instanceof CreatePaymentRequestStore) {
+                    $update->store = $store;
+                } else {
+                    // A null storeId takes the store off the Payment.
+                    $update->storeId = $store;
+                }
+            }
+
+            try {
+                $payment = $this->module->getVoucherlyClient()->payments->update($payment->id, $update);
+                VoucherlyCartPayment::save((int) $cart->id, $payment->id, $stored['id_customer'], $hash, (int) $payment->finalAmount, $storeChanged ? $storeKey : $stored['store_key'], $stored['company_key'], $stored['configuration_key']);
+
+                return $payment;
+            } catch (ApiException $ex) {
+                // A Payment whose lines or store cannot change is replaced; any other refusal, such as a customer already paying it, reaches the customer.
+                if (422 !== $ex->getStatusCode()) {
+                    throw $ex;
+                }
+            }
+        }
+
+        if (!$create) {
+            return null;
+        }
+
+        $request = $this->getPaymentRequest($cart, $customer);
+        if (null !== $configurationId) {
+            $request->paymentGatewayConfigurationId = $configurationId;
+        }
+
+        try {
+            $payment = $this->createPayment($request, (int) $customer->id);
+        } catch (ApiException $ex) {
+            if (!self::isMissingConfiguration($ex)) {
+                throw $ex;
+            }
+
+            // The merchant switched off or deleted the configuration the rows came from: the rows are read again and the Payment takes the configuration in force.
+            PrestaShopLogger::addLog('Voucherly: payment gateway configuration ' . $configurationId . ' not found, the payment gateways are read again: ' . $ex->getMessage(), 2, $ex->getCode(), 'Cart', (int) $cart->id, true);
+            $this->module->getAndUpdatePaymentGateways();
+            $this->storeGatewaySelections = [];
+            $configurationId = $this->getGatewaySelection($cart)['configurationId'];
+            if (null === $configurationId) {
+                unset($request->paymentGatewayConfigurationId);
+            } else {
+                $request->paymentGatewayConfigurationId = $configurationId;
+            }
+            $payment = $this->createPayment($request, (int) $customer->id);
+        }
+        VoucherlyCartPayment::save((int) $cart->id, $payment->id, (int) $customer->id, $hash, (int) $payment->finalAmount, $storeKey, $companyKey, (string) $configurationId);
+
+        return $payment;
+    }
+
+    // The customer confirmed the order: the Payment shown by the component gets the customer, and the browser then pays it; the callback creates the order once it is paid.
+    public function confirmSessionPayment(Cart $cart, Customer $customer, bool $wallet): Payment
+    {
+        $payment = $this->prepareSessionPayment($cart, $customer, false, !$wallet);
+        if (null === $payment) {
+            throw new UnexpectedValueException('No open Payment for the cart');
+        }
+
+        // As on the hosted page, the Voucherly customer is kept on the shop's customer, so the component shows the cards saved with it at the next checkout.
+        if (!$customer->is_guest && !empty($payment->customerId)) {
+            VoucherlyUsers::set((int) $customer->id, $payment->customerId);
+        }
+
+        $update = new UpdatePaymentRequest();
+        $update->metadata = ['cartId' => (string) $cart->id];
+        $paymentCustomer = new UpdatePaymentRequestCustomer();
+        $paymentCustomer->email = (string) $customer->email;
+        $paymentCustomer->firstName = (string) $customer->firstname;
+        $paymentCustomer->lastName = (string) $customer->lastname;
+        $update->customer = $paymentCustomer;
+
+        try {
+            // No lines: a change of lines reloads the open component, which would lose what the customer typed in it.
+            $this->module->getVoucherlyClient()->payments->update($payment->id, $update);
+        } catch (ApiException $ex) {
+            if (409 !== $ex->getStatusCode() || 'PAYMENT_IN_PROGRESS' !== $ex->getErrorCode()) {
+                throw $ex;
+            }
+
+            // Once part of the Payment is paid only its metadata can change, and the callback needs nothing else.
+            $metadataOnly = new UpdatePaymentRequest();
+            $metadataOnly->metadata = $update->metadata;
+            $this->module->getVoucherlyClient()->payments->update($payment->id, $metadataOnly);
+        }
+
+        return $payment;
+    }
+
+    // Voucherly cannot change the lines of a Payment once part of it is paid, so the customer either puts the cart back or cancels the Payment.
+    public function cancelSessionPayment(Cart $cart)
+    {
+        $stored = VoucherlyCartPayment::get((int) $cart->id);
+        $payment = null !== $stored ? $this->retrieveOpenPayment($stored['id_payment']) : null;
+        if (null !== $payment) {
+            $this->module->getVoucherlyClient()->payments->void($payment->id);
+        }
+
+        VoucherlyCartPayment::delete((int) $cart->id);
+        $this->paidSessionPayment = null;
+    }
+
+    public function getCustomerMessage(Exception $ex, Cart $cart): string
+    {
+        if ($ex instanceof UnexpectedValueException) {
+            return $this->plain($this->module->l('Your cart has changed. Check it and pay again.', 'voucherlycheckout'));
+        }
+
+        if ($ex instanceof ApiException && 'PAYMENT_IN_PROGRESS' === $ex->getErrorCode()) {
+            return $this->getPaidCartChangedMessage($this->getPaidSessionPayment($cart));
+        }
+
+        return $this->getUnavailableMessage();
+    }
+
+    public function getUnavailableMessage(): string
+    {
+        return $this->plain($this->module->l('This payment method is not available right now. Try again in a moment or choose another method.', 'voucherlycheckout'));
+    }
+
+    public function getPaymentRequest(Cart $cart, Customer $customer, string $customerPaymentMethodId = ''): CreatePaymentRequest
+    {
+        $request = new CreatePaymentRequest();
+        $request->mode = PaymentMode::PAYMENT;
+        $request->referenceId = Tools::passwdGen();
+
+        $store = $this->getPaymentStore($cart);
+        if ($store instanceof CreatePaymentRequestStore) {
+            $request->store = $store;
+        } elseif (null !== $store) {
+            $request->storeId = $store;
+        }
+
+        $company = $this->getPaymentCompany($cart);
+        if ($company instanceof CreatePaymentRequestCompany) {
+            $request->company = $company;
+        } elseif (null !== $company) {
+            $request->companyId = $company;
+        }
+
+        $voucherlyCustomerId = VoucherlyUsers::getVoucherlyId((int) $customer->id);
+        if (!empty($voucherlyCustomerId)) {
+            $request->customerId = $voucherlyCustomerId;
+
+            if ('' !== $customerPaymentMethodId) {
+                $request->customerPaymentMethodId = $customerPaymentMethodId;
+            }
+        }
+
+        $paymentCustomer = new CreatePaymentRequestCustomer();
+        $paymentCustomer->firstName = (string) $customer->firstname;
+        $paymentCustomer->lastName = (string) $customer->lastname;
+        $paymentCustomer->email = (string) $customer->email;
+        $request->customer = $paymentCustomer;
+
+        $redirectUrl = urldecode($this->context->link->getModuleLink($this->module->name, 'redirect', [], true));
+        $request->redirectOkUrl = $redirectUrl;
+        $request->redirectKoUrl = $redirectUrl;
+        $request->callbackUrl = urldecode($this->context->link->getModuleLink($this->module->name, 'callback', [], true));
+
+        $address = new Address((int) $cart->id_address_delivery);
+        $country = new Country((int) $address->id_country);
+
+        $request->shippingAddress = implode('<br/>', [
+            'address' => $address->address1,
+            'zip' => $address->postcode,
+            'city' => $address->city,
+            'state' => State::getNameById($address->id_state),
+            'country' => $address->country,
+        ]);
+        $request->country = $country->iso_code ?: null;
+        $request->language = Language::getIsoById((int) $this->context->language->id) ?: null;
+
+        $request->metadata = [
+            'cartId' => (string) $cart->id,
+        ];
+
+        $request->lines = $this->getPaymentLines($cart);
+        $request->discounts = $this->getPaymentDiscounts($cart);
+
+        return $request;
+    }
+
+    public function createPayment(CreatePaymentRequest $request, int $customerId): Payment
+    {
+        try {
+            $payment = $this->module->getVoucherlyClient()->payments->create($request);
+        } catch (ApiException $ex) {
+            // A Voucherly customer kept on the shop's customer that Voucherly no longer has would refuse every payment of that customer.
+            if (empty($request->customerId ?? null) || 'RESOURCE_MISSING' !== $ex->getErrorCode() || self::isMissingConfiguration($ex)) {
+                throw $ex;
+            }
+
+            PrestaShopLogger::addLog('Voucherly: customer ' . $request->customerId . ' not found, the payment is created without it: ' . $ex->getMessage(), 2, $ex->getCode(), 'Customer', $customerId, true);
+            VoucherlyUsers::remove($customerId);
+            $request->customerId = null;
+            $request->customerPaymentMethodId = null;
+
+            $payment = $this->module->getVoucherlyClient()->payments->create($request);
+        }
+
+        return $payment;
+    }
+
+    private static function isMissingConfiguration(ApiException $ex): bool
+    {
+        return 'RESOURCE_MISSING' === $ex->getErrorCode() && 0 === strcasecmp('paymentGatewayConfigurationId', (string) $ex->getParameter());
+    }
+
+    public function getCartHash(Cart $cart): string
+    {
+        return md5((string) json_encode($this->getCartPaymentUpdate($cart)));
+    }
+
+    // The cart's Payment when part of it is paid, read once per request: the payment step asks for it more than once.
+    private function getPaidSessionPayment(Cart $cart): ?Payment
+    {
+        if (null === $this->paidSessionPayment || $this->paidSessionPayment['cartId'] !== (int) $cart->id) {
+            $stored = VoucherlyCartPayment::get((int) $cart->id);
+
+            try {
+                $payment = null !== $stored ? $this->retrieveOpenPayment($stored['id_payment']) : null;
+            } catch (Exception $ex) {
+                $payment = null;
+            }
+
+            $this->paidSessionPayment = ['cartId' => (int) $cart->id, 'payment' => null !== $payment && 0 < (int) $payment->paidAmount ? $payment : null];
+        }
+
+        return $this->paidSessionPayment['payment'];
+    }
+
+    private function getPaidCartChangedMessage(?Payment $payment): string
+    {
+        return sprintf(
+            $this->plain($this->module->l('You already paid %s. To finish paying, put the cart back as it was.', 'voucherlycheckout')),
+            null !== $payment ? $this->formatAmount((int) $payment->paidAmount) : ''
+        );
+    }
+
+    private function retrieveOpenPayment(string $paymentId): ?Payment
+    {
+        try {
+            $payment = $this->module->getVoucherlyClient()->payments->retrieve($paymentId);
+        } catch (ApiException $ex) {
+            // A Payment of the other environment, after switching sandbox, is not found.
+            if (404 === $ex->getStatusCode()) {
+                return null;
+            }
+
+            throw $ex;
+        }
+
+        return PaymentStatus::REQUESTED === $payment->status ? $payment : null;
+    }
+
+    private function getCustomerPrepaidBalance(Cart $cart): ?CustomerPrepaidBalance
+    {
+        if (null === $this->customerPrepaidBalance) {
+            $this->customerPrepaidBalance = ['balance' => null];
+            $customerId = $this->getLoggedVoucherlyCustomerId();
+
+            if ('' !== $customerId && null !== $this->getPaymentCompany($cart)) {
+                try {
+                    $params = new RetrieveCustomerPrepaidBalanceParams(new DateTimeImmutable('now'));
+                    $this->customerPrepaidBalance['balance'] = $this->module->getVoucherlyClient()->customers->retrievePrepaidBalance($customerId, $params);
+                } catch (Exception $ex) {
+                    // Without the balance the prepaid row is left out, and the customer can still pay with any other method.
+                    PrestaShopLogger::addLog('Voucherly: unable to read the prepaid balance of customer ' . $customerId . ': ' . $ex->getMessage(), 2, $ex->getCode(), 'Customer', (int) $this->context->customer->id, true);
+                }
+            }
+        }
+
+        return $this->customerPrepaidBalance['balance'];
+    }
+
+    private function getLoggedVoucherlyCustomerId(): string
+    {
+        $customer = $this->context->customer;
+        if (!Validate::isLoadedObject($customer) || $customer->is_guest || !$customer->isLogged()) {
+            return '';
+        }
+
+        return VoucherlyUsers::getVoucherlyId((int) $customer->id);
+    }
+
+    /**
+     * The store a cart belongs to lives in the data of whatever module lets the customer choose it, so the shop's developer gives it through this hook.
+     *
+     * @return CreatePaymentRequestStore|string|null
+     */
+    private function getPaymentStore(Cart $cart)
+    {
+        /** @var mixed $store */
+        $store = null;
+        Hook::exec('actionVoucherlyPaymentStore', ['store' => &$store, 'cart' => $cart]);
+        if ($store instanceof CreatePaymentRequestStore) {
+            return $store;
+        }
+
+        return is_string($store) && '' !== trim($store) ? trim($store) : null;
+    }
+
+    /**
+     * The customer's company lives in the shop's own data, such as a B2B or corporate-welfare module, so the shop's developer gives it through this hook.
+     *
+     * @return CreatePaymentRequestCompany|string|null
+     */
+    private function getPaymentCompany(Cart $cart)
+    {
+        /** @var mixed $company */
+        $company = null;
+        Hook::exec('actionVoucherlyPaymentCompany', ['company' => &$company, 'cart' => $cart]);
+        if ($company instanceof CreatePaymentRequestCompany) {
+            return $company;
+        }
+
+        return is_string($company) && '' !== trim($company) ? trim($company) : null;
+    }
+
+    // A stable key of the store or company sent with the Payment, kept with the cart to notice when it changes.
+    private function getKey($value): string
+    {
+        if (is_object($value)) {
+            return (string) json_encode($value);
+        }
+
+        return (string) $value;
+    }
+
+    private function getCartPaymentUpdate(Cart $cart): UpdatePaymentRequest
+    {
+        $update = new UpdatePaymentRequest();
+        $update->lines = $this->getPaymentLines($cart);
+        $update->discounts = $this->getPaymentDiscounts($cart);
+
+        return $update;
+    }
+
+    /**
+     * @return PaymentLineRequest[]
+     */
+    private function getPaymentLines(Cart $cart): array
+    {
+        $lines = [];
+
+        // Refreshed: PrestaShop keeps one product cache per cart, and the stock checks fill it with products that have no prices.
+        foreach ($cart->getProducts(true) as $product) {
+            $lineProduct = new PaymentLineRequestProduct();
+            $lineProduct->externalId = (string) $product['id_product'];
+            $lineProduct->name = (string) $product['name'];
+            $lineProduct->variant = (string) ($product['attributes'] ?? '');
+            $lineProduct->image = (string) $this->context->link->getImageLink($product['link_rewrite'], $product['id_image'], 'cart_default');
+            $lineProduct->taxRate = (float) $product['rate'];
+
+            $line = new PaymentLineRequest();
+            $line->unitAmount = (int) round($product['price_without_reduction'] * 100);
+            if ($product['price_wt']) {
+                $line->unitDiscountAmount = $line->unitAmount - (int) round($product['price_wt'] * 100);
+            }
+            $line->quantity = (int) $product['cart_quantity'];
+
+            $lineProduct->lineType = $this->isFoodProduct((int) $product['id_product']) ? LineType::FOOD : LineType::NON_FOOD;
+
+            $line->product = $lineProduct;
+
+            // The line is an object, so a module can change it in place, for example its lineType.
+            Hook::exec('actionVoucherlyPaymentLine', ['line' => $line, 'product' => $product, 'cart' => $cart]);
+
+            $lines[] = $line;
+        }
+
+        $shippingAmount = $cart->getTotalShippingCost();
+        if ($shippingAmount > 0) {
+            $carrier = new Carrier((int) $cart->id_carrier);
+
+            $shippingAmountNetAmount = $cart->getTotalShippingCost(null, false);
+
+            $shippingProduct = new PaymentLineRequestProduct();
+            // PrestaShop gives a carrier a new id every time it is edited, while its reference stays the same.
+            $shippingProduct->externalId = 'shipping_' . $carrier->id_reference;
+            $shippingProduct->name = (string) $carrier->name;
+            $shippingProduct->lineType = Configuration::get('VOUCHERLY_SHIPPING_FOOD') ? LineType::FOOD : LineType::SHIPPING;
+            $shippingProduct->taxRate = $this->calculateTaxRate($shippingAmount - $shippingAmountNetAmount, $shippingAmountNetAmount);
+
+            $shipping = new PaymentLineRequest();
+            $shipping->unitAmount = (int) round($shippingAmount * 100);
+            $shipping->quantity = 1;
+            $shipping->product = $shippingProduct;
+
+            $lines[] = $shipping;
+        }
+
+        return $lines;
+    }
+
+    private function isFoodProduct(int $productId): bool
+    {
+        $categoryIds = array_map('intval', Product::getProductCategories($productId));
+
+        if (!empty(array_intersect(Voucherly::getNonFoodCategoryIds(), $categoryIds))) {
+            return false;
+        }
+
+        $foodCategoryId = (int) Configuration::get('VOUCHERLY_FOOD_CATEGORY');
+
+        return 0 === $foodCategoryId || in_array($foodCategoryId, $categoryIds, true);
+    }
+
+    /**
+     * @return PaymentDiscountRequest[]
+     */
+    private function getPaymentDiscounts(Cart $cart): array
+    {
+        $discounts = [];
+
+        foreach ($cart->getCartRules() as $rule) {
+            if ($rule['value_real'] > 0) {
+                $discount = new PaymentDiscountRequest();
+                $discount->discountName = $rule['name'];
+                $discount->discountDescription = $rule['description'];
+                $discount->amount = (int) round($rule['value_real'] * 100);
+
+                $discounts[] = $discount;
+            }
+        }
+
+        return $discounts;
+    }
+
+    private function calculateTaxRate($taxAmount, $netAmount): float
+    {
+        if ($netAmount == 0 || $taxAmount == 0) {
+            return 0.0;
+        }
+
+        return round($taxAmount / $netAmount * 100, 2);
+    }
+
+    public function formatAmount(int $cents): string
+    {
+        $currency = $this->context->currency;
+        $isoCode = Validate::isLoadedObject($currency) ? $currency->iso_code : 'EUR';
+
+        return $this->context->getCurrentLocale()->formatPrice($cents / 100, $isoCode);
+    }
+
+    // Module::l() escapes HTML, while these texts reach Smarty and the browser as plain text.
+    private function plain(string $translated): string
+    {
+        return html_entity_decode($translated, ENT_QUOTES, 'UTF-8');
+    }
+}

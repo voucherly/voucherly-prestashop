@@ -52,3 +52,93 @@ img.voucherly_icon {
 .voucherly_description {
     white-space: pre-line;
 }
+
+/* The radio and the label share one line, centred, as the theme's own options look with a single line of text. */
+.voucherly_payment_option {
+    display: flex;
+    align-items: center;
+}
+
+.voucherly_payment_option > .custom-radio,
+.voucherly_payment_option > input[type="radio"] {
+    flex: 0 0 auto;
+    margin-top: 0;
+}
+
+/* Bootstrap's form-check spaces the radio from its label with padding, which a flex line does not keep. */
+.voucherly_payment_option.form-check > input[type="radio"] {
+    margin-right: .5em;
+}
+
+.voucherly_row_label {
+    display: flex !important;
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    width: auto !important;
+    margin: 0;
+    padding: 0 !important;
+    text-align: left;
+}
+
+/* The name stays on one line and the icons wrap beside it, still against the right edge. */
+.voucherly_row_title {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    max-width: 60%;
+    min-width: 0;
+}
+
+.voucherly_row_note {
+    display: block;
+    font-size: .8em;
+    opacity: .75;
+}
+
+.voucherly_row_icons {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: .25rem;
+    min-width: 0;
+}
+
+.voucherly_row_icons > img.voucherly_icon {
+    max-height: 24px !important;
+    background: white !important;
+    padding: 0.25rem !important;
+    border-radius: .25rem !important;
+    border: 1px solid #e9ebec !important;
+}
+
+.voucherly-component:empty {
+    display: none;
+}
+
+/* The component starts under the row's name, as far from the row above as from the row below. */
+.voucherly_additional_information {
+    margin: .75rem 0 1rem 1.625rem !important;
+}
+
+.payment-option__additional-information.voucherly_additional_information {
+    margin-left: 1.5em !important;
+}
+
+.voucherly-wallet {
+    width: 100%;
+}
+
+/* PrestaShop marks the wallet button disabled until the customer accepts the terms. */
+.voucherly-binary.disabled .voucherly-wallet,
+.voucherly-binary.opc-binary-disabled .voucherly-wallet {
+    opacity: .5;
+    pointer-events: none;
+}
+
+.voucherly-paid-info .voucherly-cancel-payment {
+    text-decoration: underline;
+}

@@ -25,8 +25,6 @@ if (!defined('_PS_VERSION_')) {
 
 class VoucherlyCallbackModuleFrontController extends ModuleFrontController
 {
-    private const LOCK_TIMEOUT_SECONDS = 10;
-
     /** @var Voucherly */
     public $module;
 
@@ -69,7 +67,7 @@ class VoucherlyCallbackModuleFrontController extends ModuleFrontController
         $cartId = (int) $payment->metadata['cartId'];
 
         // Voucherly retries the callback when the response is not the expected one, so the same payment can arrive more than once, even concurrently.
-        if (!$this->lockCart($cartId)) {
+        if (!VoucherlyCartPayment::lock($cartId)) {
             $this->respond([
                 'ok' => false,
                 'error' => 'PrestaShop Cart is being processed by another request',
@@ -86,7 +84,7 @@ class VoucherlyCallbackModuleFrontController extends ModuleFrontController
                 'error' => 'Unable to confirm the PrestaShop order',
             ];
         } finally {
-            $this->unlockCart($cartId);
+            VoucherlyCartPayment::unlock($cartId);
         }
 
         $this->respond($response);
@@ -162,38 +160,12 @@ class VoucherlyCallbackModuleFrontController extends ModuleFrontController
         );
 
         $order = new Order((int) $this->module->currentOrder);
+        VoucherlyCartPayment::delete($cartId);
 
         return [
             'ok' => true,
             'orderId' => $order->reference,
         ];
-    }
-
-    private function lockCart(int $cartId): bool
-    {
-        try {
-            $acquired = Db::getInstance()->getValue('SELECT GET_LOCK(\'' . pSQL($this->getCartLockName($cartId)) . '\', ' . self::LOCK_TIMEOUT_SECONDS . ')', false);
-        } catch (Exception $ex) {
-            $acquired = null;
-        }
-
-        // Only a timeout means another request holds the lock; databases without GET_LOCK keep the previous unlocked behaviour instead of rejecting every callback.
-        return '0' !== (string) $acquired;
-    }
-
-    private function unlockCart(int $cartId)
-    {
-        try {
-            Db::getInstance()->getValue('SELECT RELEASE_LOCK(\'' . pSQL($this->getCartLockName($cartId)) . '\')', false);
-        } catch (Exception $ex) {
-            // The lock also ends with the database connection.
-        }
-    }
-
-    private function getCartLockName(int $cartId): string
-    {
-        // MySQL named locks are shared by every database on the server and limited to 64 characters.
-        return 'voucherly_cart_' . md5(_DB_NAME_ . _DB_PREFIX_ . $cartId);
     }
 
     /**

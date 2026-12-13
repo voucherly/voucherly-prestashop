@@ -59,3 +59,16 @@ $_MODULE['<{voucherly}prestashop>displayadminordermainbottom_6fd12e6c6ef5a050119
 $_MODULE['<{voucherly}prestashop>displayadminordermainbottom_2cc6eb8f74815099fb9d9810b05e1c9a'] = 'Dashboard Voucherly';
 $_MODULE['<{voucherly}prestashop>displayadminordermainbottom_9eb1613a23fd98f25f833dd88beb700e'] = 'Sezione rimborsi';
 $_MODULE['<{voucherly}prestashop>payment_additional_500f4a84ba12a527378f4695a7811ad2'] = 'Una volta cliccato su \"Invia l\'ordine\", verrai indirizzato alla pagina di Voucherly dove potrai pagare con buoni pasto, carta di debito o credito e metodi alternativi.';
+$_MODULE['<{voucherly}prestashop>voucherly_032be4a0b34f832d26d4786db08f5501'] = 'Con la chiave pubblicabile ogni metodo di pagamento ha la sua riga al checkout e i clienti pagano senza lasciare il negozio. Senza, pagano sulla pagina di Voucherly.';
+$_MODULE['<{voucherly}prestashop>voucherly_e4f342e686ea22357f953d8f3e644d07'] = 'Non siamo riusciti a registrare il tuo ordine. Controlla i dati in questa pagina.';
+$_MODULE['<{voucherly}prestashop>voucherly_f974056073d7d5ab38bb5f5d16e16e32'] = 'Annulla il pagamento';
+$_MODULE['<{voucherly}prestashop>voucherly_9c758451ae1709dd1499cab16332ee2e'] = 'Vuoi annullare il pagamento? Ti rimborsiamo quello che hai già pagato.';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_5cfe9fd958df208281bd448521ad379b'] = 'Paga con i buoni pasto';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_3d5f00d8f7122c88d4ce0dc0cd20526c'] = '%s disponibili in buoni pasto, solo alimentari';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_788ce583773b839546de36c6fd42de67'] = '%1$s disponibili, di cui %2$s in buoni pasto, solo alimentari';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_b65da7f469015500011388bfb2414ea1'] = '%s disponibili';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_d25157f1ccc5b86b22dae84541443324'] = 'Hai già pagato %1$s. Restano da pagare %2$s. Scegli come pagare il resto.';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_1cbfe3dfc92943dbe6c8b158a1d7778f'] = 'Il carrello è cambiato. Controllalo e paga di nuovo.';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_d780c09ed195b71b7f5f170d91bb3e26'] = 'Al momento non è possibile pagare con questo metodo. Riprova tra poco o scegli un altro metodo.';
+$_MODULE['<{voucherly}prestashop>voucherlycheckout_716da584c16660b87dd1069d9a0fc075'] = 'Hai già pagato %s. Per finire di pagare, riporta il carrello com’era.';
+$_MODULE['<{voucherly}prestashop>component_1b04c49fd0f3184843600cf9b46f36f7'] = 'Pagamento annullato. Ti rimborsiamo a breve quello che hai già pagato.';

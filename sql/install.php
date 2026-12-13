@@ -34,6 +34,9 @@ $sql[] = 'CREATE TABLE IF NOT EXISTS `' . pSQL(_DB_PREFIX_) . 'voucherly_users` 
 ) ENGINE=' . pSQL(_MYSQL_ENGINE_) . ' DEFAULT CHARSET=utf8;
 ';
 
+$sql[] = VoucherlyCartPayment::getCreateTableQuery();
+$sql[] = VoucherlyStoreGateways::getCreateTableQuery();
+
 foreach ($sql as $query) {
     if (Db::getInstance()->execute($query) == false) {
         return false;

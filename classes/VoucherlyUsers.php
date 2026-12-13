@@ -76,6 +76,22 @@ class VoucherlyUsers extends ObjectModel
         return $voucherlyUser;
     }
 
+    // getVoucherlyId() reads a single row, so a changed Voucherly customer replaces the old one instead of adding a row.
+    public static function set(int $customerId, string $voucherlyId)
+    {
+        if (self::getVoucherlyId($customerId) === $voucherlyId) {
+            return;
+        }
+
+        self::remove($customerId);
+        self::create($customerId, $voucherlyId);
+    }
+
+    public static function remove(int $customerId)
+    {
+        Db::getInstance()->delete('voucherly_users', 'id_customer = ' . (int) $customerId . ' AND ambient = \'' . pSQL(self::getVoucherlyAmbient()) . '\'');
+    }
+
     public static function getVoucherlyId(int $customerId): string
     {
         return (string) Db::getInstance()->getValue('

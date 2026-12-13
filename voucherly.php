@@ -34,6 +34,9 @@ class Voucherly extends PaymentModule
     /** @var VoucherlyApi\VoucherlyClient|null */
     private $voucherlyClient;
 
+    /** @var VoucherlyCheckout|null */
+    private $checkout;
+
     public function __construct()
     {
         $this->name = 'voucherly';
@@ -63,6 +66,16 @@ class Voucherly extends PaymentModule
         return $this->voucherlyClient;
     }
 
+    // One per request, so the balances and the cart's Payment it reads are shared by every hook of the checkout.
+    public function getCheckout(): VoucherlyCheckout
+    {
+        if (null === $this->checkout) {
+            $this->checkout = new VoucherlyCheckout($this, $this->context);
+        }
+
+        return $this->checkout;
+    }
+
     public static function isPaidOrConfirmed(VoucherlyApi\Model\Payment $payment): bool
     {
         return in_array($payment->status, [VoucherlyApi\Enum\PaymentStatus::PAID, VoucherlyApi\Enum\PaymentStatus::CONFIRMED], true);
@@ -75,7 +88,7 @@ class Voucherly extends PaymentModule
 
     private function createVoucherlyClient(string $apiKey): VoucherlyApi\VoucherlyClient
     {
-        return new VoucherlyApi\VoucherlyClient([
+        $options = [
             'apiKey' => $apiKey,
             'os' => 'PrestaShop',
             'osVersion' => _PS_VERSION_,
@@ -83,7 +96,32 @@ class Voucherly extends PaymentModule
             'appVersion' => $this->version,
             'appHouse' => 'Voucherly',
             'deviceType' => 'ECOMMERCE-PLUGIN',
-        ]);
+        ];
+
+        // Lets a development environment point the module at a local Voucherly API, with baseUrl and transport.
+        Hook::exec('actionVoucherlyClientOptions', ['options' => &$options]);
+
+        return new VoucherlyApi\VoucherlyClient($options);
+    }
+
+    /**
+     * Where Voucherly.js is served from, and the checkout it loads the component from; a development environment can change both.
+     *
+     * @return array{scriptUrl: string, baseUrl: string|null}
+     */
+    private function getComponentScriptSettings(): array
+    {
+        /** @var array<string, mixed> $settings */
+        $settings = [
+            'scriptUrl' => 'https://js.voucherly.it/embed/v1/voucherly.js',
+            'baseUrl' => null,
+        ];
+        Hook::exec('actionVoucherlyComponentScript', ['settings' => &$settings]);
+
+        return [
+            'scriptUrl' => (string) ($settings['scriptUrl'] ?? 'https://js.voucherly.it/embed/v1/voucherly.js'),
+            'baseUrl' => isset($settings['baseUrl']) ? (string) $settings['baseUrl'] : null,
+        ];
     }
 
     public function install()
@@ -101,13 +139,25 @@ class Voucherly extends PaymentModule
         Configuration::updateValue('VOUCHERLY_FOOD_CATEGORY', '');
         Configuration::updateValue('VOUCHERLY_NON_FOOD_CATEGORIES', '[]');
         Configuration::updateValue('VOUCHERLY_SHOW_ICONS', true);
+        Configuration::updateValue('VOUCHERLY_LIVE_PK', '');
+        Configuration::updateValue('VOUCHERLY_SAND_PK', '');
+        Configuration::updateValue('VOUCHERLY_GATEWAYS_CONFIGURATION', '');
 
         include dirname(__FILE__) . '/sql/install.php';
 
         return parent::install()
         && $this->registerHook('displayHeader')
         && $this->registerHook('paymentOptions')
-        && $this->registerHook('displayAdminOrderMainBottom');
+        && $this->registerHook('displayAdminOrderMainBottom')
+        && $this->registerComponentHooks();
+    }
+
+    public function registerComponentHooks(): bool
+    {
+        return $this->registerHook('displayPaymentTop')
+        && $this->registerHook('displayPaymentByBinaries')
+        && $this->registerHook('actionPresentPaymentOptions')
+        && $this->registerHook('actionObjectOrderAddBefore');
     }
 
     public function uninstall()
@@ -121,6 +171,10 @@ class Voucherly extends PaymentModule
         Configuration::deleteByName('VOUCHERLY_SHOW_ICONS');
         Configuration::deleteByName('VOUCHERLY_TITLE');
         Configuration::deleteByName('VOUCHERLY_DESCRIPTION');
+        Configuration::deleteByName('VOUCHERLY_LIVE_PK');
+        Configuration::deleteByName('VOUCHERLY_SAND_PK');
+        Configuration::deleteByName('VOUCHERLY_GATEWAYS_DATE');
+        Configuration::deleteByName('VOUCHERLY_GATEWAYS_CONFIGURATION');
 
         return parent::uninstall();
     }
@@ -187,6 +241,8 @@ class Voucherly extends PaymentModule
                 'VOUCHERLY_SANDBOX' => Configuration::get('VOUCHERLY_SANDBOX'),
                 'VOUCHERLY_LIVE_KEY' => Configuration::get('VOUCHERLY_LIVE_KEY'),
                 'VOUCHERLY_SAND_KEY' => Configuration::get('VOUCHERLY_SAND_KEY'),
+                'VOUCHERLY_LIVE_PK' => Configuration::get('VOUCHERLY_LIVE_PK'),
+                'VOUCHERLY_SAND_PK' => Configuration::get('VOUCHERLY_SAND_PK'),
                 'VOUCHERLY_SHIPPING_FOOD' => Configuration::get('VOUCHERLY_SHIPPING_FOOD'),
                 'VOUCHERLY_FOOD_CATEGORY' => Configuration::get('VOUCHERLY_FOOD_CATEGORY'),
                 'VOUCHERLY_NON_FOOD_CATEGORIES[]' => self::getNonFoodCategoryIds(),
@@ -228,6 +284,20 @@ class Voucherly extends PaymentModule
                         'label' => 'API key sandbox',
                         'name' => 'VOUCHERLY_SAND_KEY',
                         'desc' => $this->l('Locate the API key in the developer section of the Voucherly Dashboard.'),
+                    ],
+                    [
+                        'col' => 3,
+                        'type' => 'text',
+                        'label' => 'Publishable key live',
+                        'name' => 'VOUCHERLY_LIVE_PK',
+                        'desc' => $this->l('With a publishable key, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop. Without it, the customer pays on the Voucherly page.'),
+                    ],
+                    [
+                        'col' => 3,
+                        'type' => 'text',
+                        'label' => 'Publishable key sandbox',
+                        'name' => 'VOUCHERLY_SAND_PK',
+                        'desc' => $this->l('With a publishable key, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop. Without it, the customer pays on the Voucherly page.'),
                     ],
                     [
                         'type' => 'switch',
@@ -405,6 +475,19 @@ class Voucherly extends PaymentModule
             ];
         }
 
+        foreach (['live' => 'Publishable key live', 'sand' => 'Publishable key sandbox'] as $environment => $label) {
+            $publishableKey = trim((string) Tools::getValue('VOUCHERLY_' . strtoupper($environment) . '_PK'));
+            // A secret key pasted here would end up in the checkout page.
+            if ('' !== $publishableKey && 0 !== strpos($publishableKey, 'pk_' . $environment . '_')) {
+                return [
+                    'success' => '',
+                    'error' => sprintf($this->l('The "%s" is invalid.'), $label),
+                ];
+            }
+        }
+
+        Configuration::updateValue('VOUCHERLY_LIVE_PK', trim((string) Tools::getValue('VOUCHERLY_LIVE_PK')));
+        Configuration::updateValue('VOUCHERLY_SAND_PK', trim((string) Tools::getValue('VOUCHERLY_SAND_PK')));
         Configuration::updateValue('VOUCHERLY_SANDBOX', Tools::getValue('VOUCHERLY_SANDBOX') == '1');
 
         // The saved settings can switch between the sandbox and the live key.
@@ -533,21 +616,73 @@ class Voucherly extends PaymentModule
         return true;
     }
 
-    private function getAndUpdatePaymentGateways()
+    public function getAndUpdatePaymentGateways()
     {
         try {
-            $gateways = $this->getPaymentGateways();
+            $list = $this->fetchPaymentGatewayList([]);
+            $gateways = self::formatPaymentGateways($list->items ?? []);
+            $configurationId = (string) self::getPaymentGatewayConfigurationId($list);
         } catch (Exception $ex) {
             // Without a working API key the icons of a previous account must not stay on the checkout.
             $gateways = [];
+            $configurationId = '';
         }
 
-        Configuration::updateValue('VOUCHERLY_GATEWAYS', json_encode($gateways));
+        $this->saveDefaultPaymentGateways($gateways, $configurationId);
     }
 
-    private function getPaymentGateways()
+    // The rows follow the payment methods the merchant switches on in the Voucherly Dashboard, read again once a day; a failed read keeps the previous ones.
+    private function refreshPaymentGatewaysDaily()
     {
-        $paymentGateways = $this->getVoucherlyClient()->paymentGateways->list()->items ?? [];
+        if ((int) Configuration::get('VOUCHERLY_GATEWAYS_DATE') > time() - 86400 || '' === $this->getApiKey()) {
+            return;
+        }
+
+        Configuration::updateValue('VOUCHERLY_GATEWAYS_DATE', time());
+
+        try {
+            $list = $this->fetchPaymentGatewayList([]);
+            $this->saveDefaultPaymentGateways(self::formatPaymentGateways($list->items ?? []), (string) self::getPaymentGatewayConfigurationId($list));
+        } catch (Exception $ex) {
+            PrestaShopLogger::addLog('Voucherly: unable to update the payment gateways: ' . $ex->getMessage(), 2, $ex->getCode(), null, null, true);
+        }
+    }
+
+    private function saveDefaultPaymentGateways(array $gateways, string $configurationId)
+    {
+        Configuration::updateValue('VOUCHERLY_GATEWAYS', json_encode($gateways));
+        Configuration::updateValue('VOUCHERLY_GATEWAYS_CONFIGURATION', $configurationId);
+        Configuration::updateValue('VOUCHERLY_GATEWAYS_DATE', time());
+        // The cached lists of the stores may belong to another key or to a configuration changed since, so they are read again.
+        VoucherlyStoreGateways::clear();
+    }
+
+    /**
+     * @param array<string, string> $storeQuery the parameters that find the store, such as storeId
+     */
+    public function fetchPaymentGatewayList(array $storeQuery): VoucherlyApi\Model\PaymentGatewayList
+    {
+        $params = new VoucherlyApi\Request\ListPaymentGatewayParams();
+        $params->include = [VoucherlyApi\Enum\PaymentGatewayInclude::METHODS];
+        foreach ($storeQuery as $name => $value) {
+            $params->{$name} = $value;
+        }
+
+        return $this->getVoucherlyClient()->paymentGateways->list($params);
+    }
+
+    public static function getPaymentGatewayConfigurationId(VoucherlyApi\Model\PaymentGatewayList $list): ?string
+    {
+        $configurationId = $list->paymentGatewayConfigurationId ?? '';
+
+        return '' === $configurationId ? null : $configurationId;
+    }
+
+    /**
+     * @param VoucherlyApi\Model\PaymentGateway[] $paymentGateways
+     */
+    public static function formatPaymentGateways(array $paymentGateways): array
+    {
         $gateways = [];
 
         foreach ($paymentGateways as $gateway) {
@@ -557,6 +692,20 @@ class Voucherly extends PaymentModule
                 $formattedGateway['name'] = $gateway->name;
                 $formattedGateway['type'] = $gateway->type;
                 $formattedGateway['src'] = $gateway->icon ?? $gateway->checkoutImage;
+                // The checkout labels of a gateway without modalities, such as the credit, whose own image is internal.
+                $formattedGateway['checkoutName'] = $gateway->checkoutName ?? null;
+                $formattedGateway['checkoutImages'] = isset($gateway->checkoutImages) ? array_values(array_filter($gateway->checkoutImages, 'is_string')) : null;
+                // The modalities the merchant switched on.
+                $formattedGateway['methods'] = array_map(static function (VoucherlyApi\Model\PaymentGatewayMethod $method) {
+                    return [
+                        'code' => (string) ($method->code ?? ''),
+                        'name' => (string) ($method->name ?? ''),
+                        'type' => (string) ($method->type ?? ''),
+                        'checkoutName' => (string) ($method->checkoutName ?? $method->name ?? ''),
+                        'checkoutImages' => array_values(array_filter((array) ($method->checkoutImages ?? []), 'is_string')),
+                        'isExpress' => (bool) ($method->isExpress ?? false),
+                    ];
+                }, $gateway->methods ?? []);
 
                 $gateways[] = $formattedGateway;
             }
@@ -567,8 +716,9 @@ class Voucherly extends PaymentModule
 
     /**
      * @param string|false $gatewaysJson
+     * @param string[] $customGatewayIds the Custom gateways kept, as the component rows keep the credit and the prepaid quota
      */
-    public static function getCheckoutGateways($gatewaysJson): array
+    public static function getCheckoutGateways($gatewaysJson, array $customGatewayIds = []): array
     {
         $gateways = json_decode((string) $gatewaysJson);
         if (!is_array($gateways)) {
@@ -576,18 +726,64 @@ class Voucherly extends PaymentModule
         }
 
         // Manual payments and merchant-defined methods exist on Voucherly but must not be advertised at checkout.
-        return array_values(array_filter($gateways, static function ($gateway) {
-            return !in_array($gateway->type ?? '', ['Hidden', 'Custom'], true);
+        return array_values(array_filter($gateways, static function ($gateway) use ($customGatewayIds) {
+            if ('Custom' === ($gateway->type ?? '')) {
+                return in_array($gateway->id ?? '', $customGatewayIds, true);
+            }
+
+            return 'Hidden' !== ($gateway->type ?? '');
         }));
     }
 
     public function hookDisplayHeader($params)
     {
+        // PrestaShop puts no version in asset URLs, so after an upgrade browsers would keep the previous files from their cache.
         $this->context->controller->registerStylesheet(
             'voucherly-css',
-            'modules/' . $this->name . '/views/css/voucherly-styles.css',
-            ['media' => 'all', 'priority' => 150]
+            $this->getPathUri() . 'views/css/voucherly-styles.css?v=' . $this->version,
+            ['media' => 'all', 'priority' => 150, 'server' => 'remote']
         );
+
+        if ('order' !== ($this->context->controller->php_self ?? '') || !Validate::isLoadedObject($this->context->cart)) {
+            return;
+        }
+
+        $this->refreshPaymentGatewaysDaily();
+        $rows = VoucherlyCheckout::getComponentRows($this);
+        if ([] === $rows) {
+            return;
+        }
+
+        $scriptSettings = $this->getComponentScriptSettings();
+        $this->context->controller->registerJavascript('voucherly-js', $scriptSettings['scriptUrl'], ['server' => 'remote', 'position' => 'bottom', 'priority' => 150]);
+        $this->context->controller->registerJavascript('voucherly-checkout', $this->getPathUri() . 'views/js/checkout.js?v=' . $this->version, ['server' => 'remote', 'position' => 'bottom', 'priority' => 151]);
+
+        $checkout = $this->getCheckout();
+        $customer = $this->context->customer;
+        $notes = [];
+        foreach ($rows as $row) {
+            $note = $checkout->getRowNote($row, $this->context->cart);
+            if (null !== $note) {
+                $notes[$row->id] = $note;
+            }
+        }
+
+        $componentUrl = $this->context->link->getModuleLink($this->name, 'component', [], true);
+        Media::addJsDef(['voucherlyComponent' => [
+            'publicKey' => VoucherlyCheckout::getPublishableKey(),
+            'baseUrl' => $scriptSettings['baseUrl'],
+            'url' => $componentUrl,
+            'token' => Tools::getToken(false),
+            'returnUrl' => urldecode($this->context->link->getModuleLink($this->name, 'redirect', [], true)),
+            'rows' => $rows,
+            'notes' => $notes,
+            // A guest's card would be saved on a Voucherly customer the shop never sends again, so it would never come back.
+            'saveOffer' => Validate::isLoadedObject($customer) && !$customer->is_guest && $customer->isLogged() ? 'auto' : 'never',
+            'unavailableMessage' => $checkout->getUnavailableMessage(),
+            'orderFailedMessage' => html_entity_decode($this->l('We could not take your order. Check the details on this page.'), ENT_QUOTES, 'UTF-8'),
+            'cancelLabel' => html_entity_decode($this->l('Cancel the payment'), ENT_QUOTES, 'UTF-8'),
+            'cancelConfirm' => html_entity_decode($this->l('Cancel the payment? We refund what you already paid.'), ENT_QUOTES, 'UTF-8'),
+        ]]);
     }
 
     public function hookPaymentOptions($params)
@@ -599,9 +795,16 @@ class Voucherly extends PaymentModule
             return [];
         }
 
+        $this->refreshPaymentGatewaysDaily();
+
+        $rows = VoucherlyCheckout::getComponentRows($this);
+        if ([] !== $rows) {
+            return $this->getComponentPaymentOptions($rows, $params['cart']);
+        }
+
         $idLang = (int) $this->context->language->id;
         $this->smarty->assign([
-            'gateways' => Configuration::get('VOUCHERLY_SHOW_ICONS') ? self::getCheckoutGateways(Configuration::get('VOUCHERLY_GATEWAYS')) : [],
+            'gateways' => Configuration::get('VOUCHERLY_SHOW_ICONS') ? self::getCheckoutGateways($this->getCheckout()->getGatewaysJson($params['cart'])) : [],
             'voucherlyDescription' => (string) Configuration::get('VOUCHERLY_DESCRIPTION', $idLang),
         ]);
         $title = (string) Configuration::get('VOUCHERLY_TITLE', $idLang);
@@ -675,6 +878,107 @@ class Voucherly extends PaymentModule
         }
 
         return $options;
+    }
+
+    /**
+     * One option per row, all paying the cart's Payment in the component; an express row is binary, because its wallet button takes the place of Place order.
+     *
+     * @param object[] $rows
+     *
+     * @return PrestaShop\PrestaShop\Core\Payment\PaymentOption[]
+     */
+    private function getComponentPaymentOptions(array $rows, Cart $cart): array
+    {
+        $checkout = $this->getCheckout();
+        $options = [];
+
+        foreach ($rows as $row) {
+            if (!$checkout->isRowAvailable($row, $cart)) {
+                continue;
+            }
+
+            // The row in the address tells two rows with the same name apart, as the one-page checkout keys the chosen option on its action.
+            $action = $this->context->link->getModuleLink($this->name, 'component', ['row' => $row->id], true);
+            $this->smarty->assign([
+                'voucherlyRowId' => $row->id,
+                'voucherlyAction' => $action,
+            ]);
+
+            $option = new PrestaShop\PrestaShop\Core\Payment\PaymentOption();
+            $option
+                ->setModuleName($this->name)
+                ->setCallToActionText($row->name)
+                ->setAction($action)
+                ->setBinary($row->express)
+                ->setForm($this->fetch('module:voucherly/views/templates/front/component_form.tpl'));
+
+            // An express row draws nothing inside: its button takes the place of Place order.
+            if (!$row->express) {
+                $option->setAdditionalInformation($this->fetch('module:voucherly/views/templates/front/component_row.tpl'));
+            }
+
+            $options[] = $option;
+        }
+
+        return $options;
+    }
+
+    // What is paid and what is left, above the payment methods, with the way to cancel the payment.
+    public function hookDisplayPaymentTop($params)
+    {
+        if ([] === VoucherlyCheckout::getComponentRows($this) || !Validate::isLoadedObject($this->context->cart)) {
+            return '';
+        }
+
+        $notice = $this->getCheckout()->getPaymentNotice($this->context->cart);
+        $this->smarty->assign([
+            'voucherlyNotice' => $notice,
+            'voucherlyCancelLabel' => html_entity_decode($this->l('Cancel the payment'), ENT_QUOTES, 'UTF-8'),
+        ]);
+
+        return $this->fetch('module:voucherly/views/templates/hook/displayPaymentTop.tpl');
+    }
+
+    // PrestaShop shows this in place of Place order when an express row is chosen.
+    public function hookDisplayPaymentByBinaries($params)
+    {
+        $hasExpressRow = false;
+        foreach (VoucherlyCheckout::getComponentRows($this) as $row) {
+            $hasExpressRow = $hasExpressRow || $row->express;
+        }
+
+        if (!$hasExpressRow) {
+            return '';
+        }
+
+        return $this->fetch('module:voucherly/views/templates/hook/displayPaymentByBinaries.tpl');
+    }
+
+    // Once part of the cart is paid with Voucherly, another payment module would charge the whole order again. PrestaShop 1.7 has no such hook, and the checkout script hides the other options there.
+    public function hookActionPresentPaymentOptions(array $params)
+    {
+        if (!isset($params['paymentOptions']) || !is_array($params['paymentOptions']) || [] === VoucherlyCheckout::getComponentRows($this)
+            || !Validate::isLoadedObject($this->context->cart) || !$this->getCheckout()->hasPartialPayment($this->context->cart)) {
+            return;
+        }
+
+        $params['paymentOptions'] = array_intersect_key($params['paymentOptions'], [$this->name => true]);
+    }
+
+    // The same rule when another payment module places the order: nothing is written yet, so refusing here leaves the cart as it was.
+    public function hookActionObjectOrderAddBefore(array $params)
+    {
+        $order = $params['object'] ?? null;
+        if (!$order instanceof Order || $order->module === $this->name || [] === VoucherlyCheckout::getComponentRows($this)) {
+            return;
+        }
+
+        $cart = new Cart((int) $order->id_cart);
+        if (Validate::isLoadedObject($cart) && $this->getCheckout()->hasPartialPayment($cart)) {
+            PrestaShopLogger::addLog('Voucherly: order of module ' . $order->module . ' refused, part of the cart is already paid with Voucherly', 3, null, 'Cart', (int) $cart->id, true);
+
+            throw new PrestaShopException('Part of this cart is already paid with Voucherly, so only Voucherly can take the rest.');
+        }
     }
 
     public function hookDisplayAdminOrderMainBottom(array $params)
