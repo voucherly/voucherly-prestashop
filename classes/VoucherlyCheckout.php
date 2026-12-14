@@ -82,14 +82,15 @@ class VoucherlyCheckout
     }
 
     /**
-     * The checkout rows paid with the component, each with the `paymentGateways.allowed` it passes to it: none without a publishable key for the current environment, and then the single option with the hosted page stays.
+     * The checkout rows paid with the component, each with the `paymentGateways.allowed` it passes to it: none with the hosted checkout, and then the single option with the hosted checkout stays.
      * Every meal-voucher modality joins one row; every other modality, or gateway without modalities, gets its own.
      *
      * @return object[]
      */
     public static function getComponentRows(Voucherly $module): array
     {
-        if ('' === self::getPublishableKey()) {
+        // The settings refuse Voucherly components without the publishable key, which is missing only before the first save.
+        if (Voucherly::CHECKOUT_HOSTED === Voucherly::getCheckoutMode() || '' === self::getPublishableKey()) {
             return [];
         }
 

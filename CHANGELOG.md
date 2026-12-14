@@ -2,7 +2,7 @@
 
 ## [2.3.0] - 2026-12-13
 
-- With a publishable key, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop, also in the One Page Checkout of PrestaShop 9.2
+- New Checkout setting: with Voucherly components, the default on a new install, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop, also in the One Page Checkout of PrestaShop 9.2; shops that update keep the hosted checkout
 - Meal vouchers share one "Pay with meal vouchers" row; names, logos and order of the rows come from Voucherly
 - Express methods such as Apple Pay and Google Pay pay in one click with their own button in place of the order button
 - The customer can pay part of the order with meal vouchers and the rest with another Voucherly method, or cancel the payment and get back what was paid; other payment methods are hidden until the order is paid

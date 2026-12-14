@@ -27,6 +27,9 @@ require_once __DIR__ . '/vendor/autoload.php';
 
 class Voucherly extends PaymentModule
 {
+    public const CHECKOUT_COMPONENTS = 'components';
+    public const CHECKOUT_HOSTED = 'hosted';
+
     private const DASHBOARD_URL = 'https://dashboard.voucherly.it';
 
     protected $limited_currencies = ['EUR'];
@@ -139,6 +142,7 @@ class Voucherly extends PaymentModule
         Configuration::updateValue('VOUCHERLY_FOOD_CATEGORY', '');
         Configuration::updateValue('VOUCHERLY_NON_FOOD_CATEGORIES', '[]');
         Configuration::updateValue('VOUCHERLY_SHOW_ICONS', true);
+        Configuration::updateValue('VOUCHERLY_CHECKOUT_MODE', self::CHECKOUT_COMPONENTS);
         Configuration::updateValue('VOUCHERLY_LIVE_PK', '');
         Configuration::updateValue('VOUCHERLY_SAND_PK', '');
         Configuration::updateValue('VOUCHERLY_GATEWAYS_CONFIGURATION', '');
@@ -171,6 +175,7 @@ class Voucherly extends PaymentModule
         Configuration::deleteByName('VOUCHERLY_SHOW_ICONS');
         Configuration::deleteByName('VOUCHERLY_TITLE');
         Configuration::deleteByName('VOUCHERLY_DESCRIPTION');
+        Configuration::deleteByName('VOUCHERLY_CHECKOUT_MODE');
         Configuration::deleteByName('VOUCHERLY_LIVE_PK');
         Configuration::deleteByName('VOUCHERLY_SAND_PK');
         Configuration::deleteByName('VOUCHERLY_GATEWAYS_DATE');
@@ -184,6 +189,8 @@ class Voucherly extends PaymentModule
      */
     public function getContent()
     {
+        $this->context->controller->addJS($this->getPathUri() . 'views/js/admin.js?v=' . $this->version);
+
         $form = $this->renderForm();
 
         $this->context->smarty->assign([
@@ -241,6 +248,7 @@ class Voucherly extends PaymentModule
                 'VOUCHERLY_SANDBOX' => Configuration::get('VOUCHERLY_SANDBOX'),
                 'VOUCHERLY_LIVE_KEY' => Configuration::get('VOUCHERLY_LIVE_KEY'),
                 'VOUCHERLY_SAND_KEY' => Configuration::get('VOUCHERLY_SAND_KEY'),
+                'VOUCHERLY_CHECKOUT_MODE' => self::getCheckoutMode(),
                 'VOUCHERLY_LIVE_PK' => Configuration::get('VOUCHERLY_LIVE_PK'),
                 'VOUCHERLY_SAND_PK' => Configuration::get('VOUCHERLY_SAND_PK'),
                 'VOUCHERLY_SHIPPING_FOOD' => Configuration::get('VOUCHERLY_SHIPPING_FOOD'),
@@ -290,14 +298,14 @@ class Voucherly extends PaymentModule
                         'type' => 'text',
                         'label' => 'Publishable key live',
                         'name' => 'VOUCHERLY_LIVE_PK',
-                        'desc' => $this->l('With a publishable key, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop. Without it, the customer pays on the Voucherly page.'),
+                        'desc' => $this->l('Required by Voucherly components. Locate it in the developer section of the Voucherly Dashboard.'),
                     ],
                     [
                         'col' => 3,
                         'type' => 'text',
                         'label' => 'Publishable key sandbox',
                         'name' => 'VOUCHERLY_SAND_PK',
-                        'desc' => $this->l('With a publishable key, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop. Without it, the customer pays on the Voucherly page.'),
+                        'desc' => $this->l('Required by Voucherly components. Locate it in the developer section of the Voucherly Dashboard.'),
                     ],
                     [
                         'type' => 'switch',
@@ -319,11 +327,26 @@ class Voucherly extends PaymentModule
                         ],
                     ],
                     [
+                        'type' => 'select',
+                        'label' => $this->l('Checkout'),
+                        'name' => 'VOUCHERLY_CHECKOUT_MODE',
+                        'desc' => $this->l('With Voucherly components each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop. With the hosted checkout the customer leaves the shop and pays on the Voucherly page.'),
+                        'options' => [
+                            'query' => [
+                                ['id' => self::CHECKOUT_COMPONENTS, 'name' => $this->l('Voucherly components (recommended)')],
+                                ['id' => self::CHECKOUT_HOSTED, 'name' => $this->l('Hosted checkout')],
+                            ],
+                            'id' => 'id',
+                            'name' => 'name',
+                        ],
+                    ],
+                    [
                         'col' => 6,
                         'type' => 'text',
                         'lang' => true,
                         'label' => $this->l('Title'),
                         'name' => 'VOUCHERLY_TITLE',
+                        'form_group_class' => 'voucherly-hosted-setting',
                         'desc' => $this->l('Name of the payment method shown to the customer at checkout. Leave it empty to use the default text.'),
                     ],
                     [
@@ -332,12 +355,14 @@ class Voucherly extends PaymentModule
                         'lang' => true,
                         'label' => $this->l('Description'),
                         'name' => 'VOUCHERLY_DESCRIPTION',
+                        'form_group_class' => 'voucherly-hosted-setting',
                         'desc' => $this->l('Text shown to the customer at checkout when the payment method is selected. Leave it empty to use the default text.'),
                     ],
                     [
                         'type' => 'switch',
                         'label' => $this->l('Payment method logos'),
                         'name' => 'VOUCHERLY_SHOW_ICONS',
+                        'form_group_class' => 'voucherly-hosted-setting',
                         'is_bool' => true,
                         'desc' => $this->l('Show the logos of the payment methods at checkout.'),
                         'values' => [
@@ -486,6 +511,17 @@ class Voucherly extends PaymentModule
             }
         }
 
+        $checkoutMode = self::CHECKOUT_HOSTED === Tools::getValue('VOUCHERLY_CHECKOUT_MODE') ? self::CHECKOUT_HOSTED : self::CHECKOUT_COMPONENTS;
+        $publishableKeyLabel = Tools::getValue('VOUCHERLY_SANDBOX') == '1' ? 'Publishable key sandbox' : 'Publishable key live';
+        $publishableKeyName = Tools::getValue('VOUCHERLY_SANDBOX') == '1' ? 'VOUCHERLY_SAND_PK' : 'VOUCHERLY_LIVE_PK';
+        if (self::CHECKOUT_COMPONENTS === $checkoutMode && '' === trim((string) Tools::getValue($publishableKeyName))) {
+            return [
+                'success' => '',
+                'error' => sprintf($this->l('Voucherly components need the "%s": enter it, or choose the hosted checkout.'), $publishableKeyLabel),
+            ];
+        }
+
+        Configuration::updateValue('VOUCHERLY_CHECKOUT_MODE', $checkoutMode);
         Configuration::updateValue('VOUCHERLY_LIVE_PK', trim((string) Tools::getValue('VOUCHERLY_LIVE_PK')));
         Configuration::updateValue('VOUCHERLY_SAND_PK', trim((string) Tools::getValue('VOUCHERLY_SAND_PK')));
         Configuration::updateValue('VOUCHERLY_SANDBOX', Tools::getValue('VOUCHERLY_SANDBOX') == '1');
@@ -509,6 +545,11 @@ class Voucherly extends PaymentModule
             'success' => $this->l('Successfully saved.'),
             'error' => '',
         ];
+    }
+
+    public static function getCheckoutMode(): string
+    {
+        return self::CHECKOUT_HOSTED === Configuration::get('VOUCHERLY_CHECKOUT_MODE') ? self::CHECKOUT_HOSTED : self::CHECKOUT_COMPONENTS;
     }
 
     /**

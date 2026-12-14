@@ -59,7 +59,12 @@ $_MODULE['<{voucherly}prestashop>displayadminordermainbottom_6fd12e6c6ef5a050119
 $_MODULE['<{voucherly}prestashop>displayadminordermainbottom_2cc6eb8f74815099fb9d9810b05e1c9a'] = 'Dashboard Voucherly';
 $_MODULE['<{voucherly}prestashop>displayadminordermainbottom_9eb1613a23fd98f25f833dd88beb700e'] = 'Sezione rimborsi';
 $_MODULE['<{voucherly}prestashop>payment_additional_500f4a84ba12a527378f4695a7811ad2'] = 'Una volta cliccato su \"Invia l\'ordine\", verrai indirizzato alla pagina di Voucherly dove potrai pagare con buoni pasto, carta di debito o credito e metodi alternativi.';
-$_MODULE['<{voucherly}prestashop>voucherly_032be4a0b34f832d26d4786db08f5501'] = 'Con la chiave pubblicabile ogni metodo di pagamento ha la sua riga al checkout e i clienti pagano senza lasciare il negozio. Senza, pagano sulla pagina di Voucherly.';
+$_MODULE['<{voucherly}prestashop>voucherly_6ff063fbc860a79759a7369ac32cee22'] = 'Checkout';
+$_MODULE['<{voucherly}prestashop>voucherly_bb96cddc852f22edf859371d62bdf2bd'] = 'Con Voucherly components ogni metodo di pagamento Voucherly ha la sua riga al checkout e il cliente paga senza lasciare il negozio. Con l\'hosted checkout il cliente lascia il negozio e paga sulla pagina di Voucherly.';
+$_MODULE['<{voucherly}prestashop>voucherly_673138879d5c7ebd69a9e5c0b28861e2'] = 'Voucherly components (consigliato)';
+$_MODULE['<{voucherly}prestashop>voucherly_1a142a07c09f41bcd6ce46c729f9843f'] = 'Hosted checkout';
+$_MODULE['<{voucherly}prestashop>voucherly_ab9a9dcc5be6a9e459e679c9c4d5e3b1'] = 'Necessaria per Voucherly components. La trovi nella sezione sviluppatori della Dashboard Voucherly.';
+$_MODULE['<{voucherly}prestashop>voucherly_429fc83d4a350c0dd26d326ea1d71323'] = 'Voucherly components richiede la "%s": inseriscila o scegli l\'hosted checkout.';
 $_MODULE['<{voucherly}prestashop>voucherly_e4f342e686ea22357f953d8f3e644d07'] = 'Non siamo riusciti a registrare il tuo ordine. Controlla i dati in questa pagina.';
 $_MODULE['<{voucherly}prestashop>voucherly_f974056073d7d5ab38bb5f5d16e16e32'] = 'Annulla il pagamento';
 $_MODULE['<{voucherly}prestashop>voucherly_9c758451ae1709dd1499cab16332ee2e'] = 'Vuoi annullare il pagamento? Ti rimborsiamo quello che hai già pagato.';

@@ -29,7 +29,9 @@ if (!defined('_PS_VERSION_')) {
 function upgrade_module_2_3_0($module)
 {
     // Every key added after 2.1.0 gets the default install() gives it, because a missing key reads as false.
-    return Configuration::updateValue('VOUCHERLY_LIVE_PK', '')
+    // Shops that update keep the hosted checkout; only a new install starts with Voucherly components.
+    return Configuration::updateValue('VOUCHERLY_CHECKOUT_MODE', Voucherly::CHECKOUT_HOSTED)
+        && Configuration::updateValue('VOUCHERLY_LIVE_PK', '')
         && Configuration::updateValue('VOUCHERLY_SAND_PK', '')
         && Configuration::updateValue('VOUCHERLY_GATEWAYS_CONFIGURATION', '')
         && Db::getInstance()->execute(VoucherlyCartPayment::getCreateTableQuery())
