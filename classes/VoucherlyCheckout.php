@@ -29,6 +29,9 @@ use VoucherlyApi\Enum\PaymentStatus;
 use VoucherlyApi\Exception\ApiException;
 use VoucherlyApi\Model\CustomerPrepaidBalance;
 use VoucherlyApi\Model\Payment;
+use VoucherlyApi\Model\PaymentAddress;
+use VoucherlyApi\Model\PaymentBillingDetails;
+use VoucherlyApi\Model\PaymentContactDetails;
 use VoucherlyApi\Request\CreatePaymentRequest;
 use VoucherlyApi\Request\CreatePaymentRequestCompany;
 use VoucherlyApi\Request\CreatePaymentRequestCustomer;
@@ -377,6 +380,8 @@ class VoucherlyCheckout
         $storeKey = $this->getKey($store);
         $companyKey = $this->getKey($this->getPaymentCompany($cart));
         $configurationId = $this->getGatewaySelection($cart)['configurationId'];
+        $details = $this->getPaymentDetails($cart, $customer);
+        $detailsKey = md5((string) json_encode($details));
         $stored = VoucherlyCartPayment::get((int) $cart->id);
         $payment = null !== $stored ? $this->retrieveOpenPayment($stored['id_payment']) : null;
 
@@ -400,8 +405,17 @@ class VoucherlyCheckout
             // Voucherly refuses a new store once part of the Payment is paid, so the Payment keeps the store it was partly paid in.
             $storeChanged = 0 === (int) $payment->paidAmount && $stored['store_key'] !== $storeKey;
 
+            // Voucherly refuses new billing and shipping details once part of the Payment is paid, as it refuses a new customer.
+            $detailsChanged = 0 === (int) $payment->paidAmount && $stored['details_key'] !== $detailsKey;
+            $storedDetailsKey = $detailsChanged ? $detailsKey : $stored['details_key'];
+
             // The amount also catches a Payment changed outside this checkout, for example from the dashboard.
             if (!$storeChanged && $stored['hash'] === $hash && $stored['amount'] === (int) $payment->finalAmount) {
+                if ($detailsChanged) {
+                    $this->updatePaymentDetails($cart, $payment->id, $details);
+                    VoucherlyCartPayment::save((int) $cart->id, $payment->id, $stored['id_customer'], $hash, (int) $payment->finalAmount, $stored['store_key'], $stored['company_key'], $stored['configuration_key'], $storedDetailsKey);
+                }
+
                 return $payment;
             }
 
@@ -419,9 +433,14 @@ class VoucherlyCheckout
                 }
             }
 
+            if ($detailsChanged) {
+                $update->billingDetails = $details['billing'];
+                $update->shippingDetails = $details['shipping'];
+            }
+
             try {
                 $payment = $this->module->getVoucherlyClient()->payments->update($payment->id, $update);
-                VoucherlyCartPayment::save((int) $cart->id, $payment->id, $stored['id_customer'], $hash, (int) $payment->finalAmount, $storeChanged ? $storeKey : $stored['store_key'], $stored['company_key'], $stored['configuration_key']);
+                VoucherlyCartPayment::save((int) $cart->id, $payment->id, $stored['id_customer'], $hash, (int) $payment->finalAmount, $storeChanged ? $storeKey : $stored['store_key'], $stored['company_key'], $stored['configuration_key'], $storedDetailsKey);
 
                 return $payment;
             } catch (ApiException $ex) {
@@ -460,7 +479,7 @@ class VoucherlyCheckout
             }
             $payment = $this->createPayment($request, (int) $customer->id);
         }
-        VoucherlyCartPayment::save((int) $cart->id, $payment->id, (int) $customer->id, $hash, (int) $payment->finalAmount, $storeKey, $companyKey, (string) $configurationId);
+        VoucherlyCartPayment::save((int) $cart->id, $payment->id, (int) $customer->id, $hash, (int) $payment->finalAmount, $storeKey, $companyKey, (string) $configurationId, $detailsKey);
 
         return $payment;
     }
@@ -485,6 +504,9 @@ class VoucherlyCheckout
         $paymentCustomer->firstName = (string) $customer->firstname;
         $paymentCustomer->lastName = (string) $customer->lastname;
         $update->customer = $paymentCustomer;
+        $details = $this->getPaymentDetails($cart, $customer);
+        $update->billingDetails = $details['billing'];
+        $update->shippingDetails = $details['shipping'];
 
         try {
             // No lines: a change of lines reloads the open component, which would lose what the customer typed in it.
@@ -574,17 +596,16 @@ class VoucherlyCheckout
         $request->redirectKoUrl = $redirectUrl;
         $request->callbackUrl = urldecode($this->context->link->getModuleLink($this->module->name, 'callback', [], true));
 
-        $address = new Address((int) $cart->id_address_delivery);
-        $country = new Country((int) $address->id_country);
+        $details = $this->getPaymentDetails($cart, $customer);
+        if (null !== $details['billing']) {
+            $request->billingDetails = $details['billing'];
+        }
+        if (null !== $details['shipping']) {
+            $request->shippingDetails = $details['shipping'];
+        }
 
-        $request->shippingAddress = implode('<br/>', [
-            'address' => $address->address1,
-            'zip' => $address->postcode,
-            'city' => $address->city,
-            'state' => State::getNameById($address->id_state),
-            'country' => $address->country,
-        ]);
-        $request->country = $country->iso_code ?: null;
+        $address = new Address((int) $cart->id_address_delivery);
+        $request->country = Country::getIsoById((int) $address->id_country) ?: null;
         $request->language = Language::getIsoById((int) $this->context->language->id) ?: null;
 
         $request->metadata = [
@@ -595,6 +616,87 @@ class VoucherlyCheckout
         $request->discounts = $this->getPaymentDiscounts($cart);
 
         return $request;
+    }
+
+    /**
+     * The cart's invoice and delivery addresses, which Voucherly keeps on the Payment and methods such as Floa read to fill their forms.
+     *
+     * @return array{billing: PaymentBillingDetails|null, shipping: PaymentContactDetails|null}
+     */
+    public function getPaymentDetails(Cart $cart, Customer $customer): array
+    {
+        return [
+            'billing' => $this->getContactDetails((int) $cart->id_address_invoice, (string) $customer->email, new PaymentBillingDetails()),
+            'shipping' => $cart->isVirtualCart() ? null : $this->getContactDetails((int) $cart->id_address_delivery, '', new PaymentContactDetails()),
+        ];
+    }
+
+    /**
+     * @template T of PaymentBillingDetails|PaymentContactDetails
+     *
+     * @param T $details
+     *
+     * @return T|null
+     */
+    private function getContactDetails(int $addressId, string $email, $details)
+    {
+        $address = new Address($addressId);
+        if (!Validate::isLoadedObject($address)) {
+            return null;
+        }
+
+        // Each value with the length Voucherly accepts.
+        $contact = [
+            'firstName' => [(string) $address->firstname, 100],
+            'lastName' => [(string) $address->lastname, 100],
+            'company' => [(string) $address->company, 200],
+            'email' => [$email, 256],
+            'phoneNumber' => [(string) ($address->phone_mobile ?: $address->phone), 50],
+        ];
+        $postal = [
+            'line1' => [(string) $address->address1, 200],
+            'line2' => [(string) $address->address2, 200],
+            'postalCode' => [(string) $address->postcode, 20],
+            'city' => [(string) $address->city, 100],
+            'province' => [$address->id_state ? (string) (new State((int) $address->id_state))->iso_code : '', 50],
+            'country' => [(string) Country::getIsoById((int) $address->id_country), 2],
+        ];
+
+        $hasDetails = false;
+        foreach ($contact as $property => [$value, $length]) {
+            if ('' !== trim($value)) {
+                $details->{$property} = Tools::substr(trim($value), 0, $length);
+                $hasDetails = true;
+            }
+        }
+
+        $postalAddress = new PaymentAddress();
+        $hasAddress = false;
+        foreach ($postal as $property => [$value, $length]) {
+            if ('' !== trim($value)) {
+                $postalAddress->{$property} = Tools::substr(trim($value), 0, $length);
+                $hasAddress = true;
+            }
+        }
+        if ($hasAddress) {
+            $details->address = $postalAddress;
+        }
+
+        return $hasDetails || $hasAddress ? $details : null;
+    }
+
+    // The details help some payment methods, such as Floa, fill their forms: a refusal must not stop the customer from paying.
+    private function updatePaymentDetails(Cart $cart, string $paymentId, array $details)
+    {
+        $update = new UpdatePaymentRequest();
+        $update->billingDetails = $details['billing'];
+        $update->shippingDetails = $details['shipping'];
+
+        try {
+            $this->module->getVoucherlyClient()->payments->update($paymentId, $update);
+        } catch (ApiException $ex) {
+            PrestaShopLogger::addLog('Voucherly: unable to update the billing and shipping details of payment ' . $paymentId . ': ' . $ex->getMessage(), 2, $ex->getCode(), 'Cart', (int) $cart->id, true);
+        }
     }
 
     public function createPayment(CreatePaymentRequest $request, int $customerId): Payment

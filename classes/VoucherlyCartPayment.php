@@ -42,18 +42,19 @@ class VoucherlyCartPayment
             `store_key` text,
             `company_key` text,
             `configuration_key` varchar(64) NOT NULL DEFAULT \'\',
+            `details_key` varchar(32) NOT NULL DEFAULT \'\',
             `date_upd` datetime NOT NULL,
             PRIMARY KEY (`id_cart`, `ambient`)
         ) ENGINE=' . pSQL(_MYSQL_ENGINE_) . ' DEFAULT CHARSET=utf8;';
     }
 
     /**
-     * @return array{id_payment: string, id_customer: int, hash: string, amount: int, store_key: string, company_key: string, configuration_key: string}|null
+     * @return array{id_payment: string, id_customer: int, hash: string, amount: int, store_key: string, company_key: string, configuration_key: string, details_key: string}|null
      */
     public static function get(int $cartId): ?array
     {
         $row = Db::getInstance()->getRow('
-            SELECT id_payment, id_customer, hash, amount, store_key, company_key, configuration_key FROM `' . _DB_PREFIX_ . self::TABLE . '`
+            SELECT id_payment, id_customer, hash, amount, store_key, company_key, configuration_key, details_key FROM `' . _DB_PREFIX_ . self::TABLE . '`
             WHERE id_cart = ' . (int) $cartId . ' AND ambient = \'' . pSQL(self::getAmbient()) . '\'', false);
 
         if (!is_array($row) || empty($row['id_payment'])) {
@@ -68,10 +69,11 @@ class VoucherlyCartPayment
             'store_key' => (string) $row['store_key'],
             'company_key' => (string) $row['company_key'],
             'configuration_key' => (string) $row['configuration_key'],
+            'details_key' => (string) $row['details_key'],
         ];
     }
 
-    public static function save(int $cartId, string $paymentId, int $customerId, string $hash, int $amount, string $storeKey, string $companyKey, string $configurationKey)
+    public static function save(int $cartId, string $paymentId, int $customerId, string $hash, int $amount, string $storeKey, string $companyKey, string $configurationKey, string $detailsKey)
     {
         Db::getInstance()->insert(self::TABLE, [
             'id_cart' => (int) $cartId,
@@ -83,6 +85,7 @@ class VoucherlyCartPayment
             'store_key' => pSQL($storeKey),
             'company_key' => pSQL($companyKey),
             'configuration_key' => pSQL($configurationKey),
+            'details_key' => pSQL($detailsKey),
             'date_upd' => date('Y-m-d H:i:s'),
         ], false, false, Db::REPLACE);
     }
