@@ -22,7 +22,7 @@
         }
     },
     "require": {
-        "voucherly/voucherly-php-sdk": "^2.3"
+        "voucherly/voucherly-php-sdk": "^2.4"
     },
     "require-dev": {
         "phpstan/phpstan": "^1.12",

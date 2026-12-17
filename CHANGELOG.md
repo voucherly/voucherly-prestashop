@@ -10,7 +10,7 @@
 - Customers can pay with their Voucherly credit and top it up at checkout
 - Company prepaid allowance, through the new `actionVoucherlyPaymentCompany` hook
 - New `actionVoucherlyPaymentStore` hook to assign the payment to one of the merchant's stores; the checkout shows the payment methods of that store
-- Update voucherly/voucherly-php-sdk to 2.3.0
+- Update voucherly/voucherly-php-sdk to 2.4.0
 
 ## [2.2.0] - 2026-12-11
 
