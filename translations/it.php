@@ -77,3 +77,13 @@ $_MODULE['<{voucherly}prestashop>voucherlycheckout_1cbfe3dfc92943dbe6c8b158a1d77
 $_MODULE['<{voucherly}prestashop>voucherlycheckout_d780c09ed195b71b7f5f170d91bb3e26'] = 'Al momento non è possibile pagare con questo metodo. Riprova tra poco o scegli un altro metodo.';
 $_MODULE['<{voucherly}prestashop>voucherlycheckout_716da584c16660b87dd1069d9a0fc075'] = 'Hai già pagato %s. Per finire di pagare, riporta il carrello com’era.';
 $_MODULE['<{voucherly}prestashop>component_1b04c49fd0f3184843600cf9b46f36f7'] = 'Pagamento annullato. Ti rimborsiamo a breve quello che hai già pagato.';
+$_MODULE['<{voucherly}prestashop>voucherly_a24b5dd3f93bb21c939508af6582a8ea'] = 'Conferma il pagamento';
+$_MODULE['<{voucherly}prestashop>voucherly_68e9a73f672314c541769a724abe6a36'] = 'Lascialo vuoto per seguire l’auto-conferma impostata nella Dashboard Voucherly. Con «Al pagamento» Voucherly conferma il pagamento appena il cliente paga. Con uno stato dell’ordine il pagamento viene confermato quando l’ordine entra in quello stato, e un ordine annullato prima annulla il pagamento e rimborsa quanto già addebitato. L’autorizzazione di una carta scade dopo pochi giorni: un pagamento confermato più tardi non viene incassato.';
+$_MODULE['<{voucherly}prestashop>voucherly_262a71c5962d0aae6dad4454c45c7a82'] = 'Al pagamento';
+$_MODULE['<{voucherly}prestashop>voucherly_707e2b53acb06cd89dca84f5c8fc8463'] = 'Pagamento Voucherly confermato.';
+$_MODULE['<{voucherly}prestashop>voucherly_cbbddc71716cda135cd52beec93032bf'] = 'Voucherly non è riuscito a confermare il pagamento: %s';
+$_MODULE['<{voucherly}prestashop>voucherly_a16b27751f15990a62865d6e2cfba494'] = 'Pagamento Voucherly annullato prima della conferma: non è stato addebitato nulla.';
+$_MODULE['<{voucherly}prestashop>voucherly_d54f0d5aedd7b8fe692c335185bebdbd'] = 'Voucherly non è riuscito ad annullare il pagamento: %s';
+$_MODULE['<{voucherly}prestashop>voucherly_b57b39299febf34246bcf2d26aedbada'] = 'Questo ordine condivide il pagamento Voucherly con altri ordini dello stesso carrello, quindi annullarlo non annulla il pagamento. Quando il pagamento sarà confermato, cioè quando gli altri ordini saranno evasi, rimborsa %1$s per questo ordine dalla pagina del pagamento nella Dashboard Voucherly: %2$s';
+$_MODULE['<{voucherly}prestashop>voucherly_db9a5b508e64f2fbca460a0860cf2b12'] = 'Questo ordine condivide il pagamento Voucherly con altri ordini dello stesso carrello: il pagamento sarà confermato quando tutti quelli non annullati avranno raggiunto questo stato.';
+$_MODULE['<{voucherly}prestashop>voucherly_dca320639107988c4cb2fcb949b91ea6'] = 'Pagamento Voucherly annullato prima della conferma: vengono rimborsati %s già addebitati.';

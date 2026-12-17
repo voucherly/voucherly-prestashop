@@ -10,6 +10,7 @@
 - Customers can pay with their Voucherly credit and top it up at checkout
 - Company prepaid allowance, through the new `actionVoucherlyPaymentCompany` hook
 - New `actionVoucherlyPaymentStore` hook to assign the payment to one of the merchant's stores; the checkout shows the payment methods of that store
+- New "Confirm the payment" setting: confirm every Voucherly payment as soon as the customer pays, or when the order reaches a chosen status and cancel it when the order is cancelled before; left empty, the auto-confirm of the Voucherly Dashboard applies as before
 - The invoice and delivery addresses of the cart go to Voucherly with the payment and prefill the forms of payment methods such as Floa
 - Update voucherly/voucherly-php-sdk to 2.4.0
 

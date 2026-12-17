@@ -34,6 +34,8 @@ function upgrade_module_2_3_0($module)
         && Configuration::updateValue('VOUCHERLY_LIVE_PK', '')
         && Configuration::updateValue('VOUCHERLY_SAND_PK', '')
         && Configuration::updateValue('VOUCHERLY_GATEWAYS_CONFIGURATION', '')
+        && Configuration::updateValue('VOUCHERLY_CONFIRM_PAYMENT', '')
+        && $module->registerHook('actionOrderStatusPostUpdate')
         && Db::getInstance()->execute(VoucherlyCartPayment::getCreateTableQuery())
         && Db::getInstance()->execute(VoucherlyStoreGateways::getCreateTableQuery())
         && $module->registerComponentHooks();

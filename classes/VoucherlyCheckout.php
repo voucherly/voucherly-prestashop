@@ -562,6 +562,12 @@ class VoucherlyCheckout
         $request->mode = PaymentMode::PAYMENT;
         $request->referenceId = Tools::passwdGen();
 
+        // Left unset, the Payment follows the auto-confirm of the Voucherly Dashboard.
+        $confirmPayment = (string) Configuration::get('VOUCHERLY_CONFIRM_PAYMENT');
+        if ('' !== $confirmPayment) {
+            $request->isAutoConfirm = Voucherly::CONFIRM_ON_PAYMENT === $confirmPayment;
+        }
+
         $store = $this->getPaymentStore($cart);
         if ($store instanceof CreatePaymentRequestStore) {
             $request->store = $store;
