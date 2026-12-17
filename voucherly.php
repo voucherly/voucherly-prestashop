@@ -31,6 +31,7 @@ class Voucherly extends PaymentModule
     public const CHECKOUT_HOSTED = 'hosted';
 
     private const DASHBOARD_URL = 'https://dashboard.voucherly.it';
+    private const DASHBOARD_API_KEY_URL = self::DASHBOARD_URL . '/developer/api-key';
 
     protected $limited_currencies = ['EUR'];
 
@@ -195,7 +196,7 @@ class Voucherly extends PaymentModule
 
         $this->context->smarty->assign([
             'voucherlyConfigured' => $this->isApiKeyValid(),
-            'voucherlyDashboardUrl' => self::DASHBOARD_URL,
+            'voucherlyDashboardUrl' => self::DASHBOARD_API_KEY_URL,
         ]);
 
         return $this->context->smarty->fetch($this->local_path . 'views/templates/admin/configure.tpl') . $form;
@@ -1058,20 +1059,10 @@ class Voucherly extends PaymentModule
 
     private function getDashboardPaymentLink(string $paymentId): string
     {
-        try {
-            $payment = $this->getVoucherlyClient()->payments->retrieve($paymentId);
-        } catch (Exception $ex) {
-            $payment = null;
-        }
+        // The dashboard adds the signed-in merchant to the path, but not the environment, so a sandbox payment needs /test.
+        $environment = Configuration::get('VOUCHERLY_SANDBOX') ? '/test' : '';
 
-        // Payment pages live under the merchant, so without it the link can only open the dashboard home.
-        if (empty($payment->merchantId)) {
-            return self::DASHBOARD_URL;
-        }
-
-        $environment = 'sand' === ($payment->tenant ?? '') ? '/test' : '';
-
-        return self::DASHBOARD_URL . '/' . rawurlencode($payment->merchantId) . $environment . '/pay/payment/details?id=' . rawurlencode($paymentId);
+        return self::DASHBOARD_URL . $environment . '/pay/payment/details?id=' . rawurlencode($paymentId);
     }
 
     private function getConfigFormLink()
