@@ -898,7 +898,10 @@ class VoucherlyCheckout
             $line = new PaymentLineRequest();
             $line->unitAmount = (int) round($product['price_without_reduction'] * 100);
             if ($product['price_wt']) {
-                $line->unitDiscountAmount = $line->unitAmount - (int) round($product['price_wt'] * 100);
+                $unitDiscountedAmount = (int) round($product['price_wt'] * 100);
+                // Voucherly refuses a negative discount, so a price above the catalogue one is charged as it is.
+                $line->unitAmount = max($line->unitAmount, $unitDiscountedAmount);
+                $line->unitDiscountAmount = $line->unitAmount - $unitDiscountedAmount;
             }
             $line->quantity = (int) $product['cart_quantity'];
 
