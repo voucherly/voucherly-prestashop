@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "51687d4d1aaf18547b011d07128f2b7d",
+    "content-hash": "c5cb1ca85482c8691b1fff0e6312bc42",
     "packages": [
         {
             "name": "voucherly/voucherly-php-sdk",

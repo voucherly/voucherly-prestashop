@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.3.1] - 2026-12-18
+
+- A product line whose price is above its catalogue price no longer makes Voucherly refuse the payment
+- When Apple Pay or Google Pay shows no button on the customer's device, the express row says so and asks to choose another method
+
 ## [2.3.0] - 2026-12-18
 
 - New Checkout setting: with Voucherly components, the default on a new install, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop, also in the One Page Checkout of PrestaShop 9.2; shops that update keep the hosted checkout
