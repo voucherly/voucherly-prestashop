@@ -132,6 +132,11 @@ img.voucherly_icon {
     width: 100%;
 }
 
+/* Some themes give every div display:block, which overrides the hidden attribute. */
+.voucherly-wallet[hidden] {
+    display: none !important;
+}
+
 /* PrestaShop marks the wallet button disabled until the customer accepts the terms. */
 .voucherly-binary.disabled .voucherly-wallet,
 .voucherly-binary.opc-binary-disabled .voucherly-wallet {

@@ -68,6 +68,7 @@ $_MODULE['<{voucherly}prestashop>voucherly_429fc83d4a350c0dd26d326ea1d71323'] = 
 $_MODULE['<{voucherly}prestashop>voucherly_e4f342e686ea22357f953d8f3e644d07'] = 'Non siamo riusciti a registrare il tuo ordine. Controlla i dati in questa pagina.';
 $_MODULE['<{voucherly}prestashop>voucherly_f974056073d7d5ab38bb5f5d16e16e32'] = 'Annulla il pagamento';
 $_MODULE['<{voucherly}prestashop>voucherly_9c758451ae1709dd1499cab16332ee2e'] = 'Vuoi annullare il pagamento? Ti rimborsiamo quello che hai già pagato.';
+$_MODULE['<{voucherly}prestashop>voucherly_5cd58053a832553fe856a0d2a76020fa'] = 'Questo metodo di pagamento non è disponibile su questo dispositivo. Scegline un altro.';
 $_MODULE['<{voucherly}prestashop>voucherlycheckout_5cfe9fd958df208281bd448521ad379b'] = 'Paga con i buoni pasto';
 $_MODULE['<{voucherly}prestashop>voucherlycheckout_3d5f00d8f7122c88d4ce0dc0cd20526c'] = '%s disponibili in buoni pasto, solo alimentari';
 $_MODULE['<{voucherly}prestashop>voucherlycheckout_788ce583773b839546de36c6fd42de67'] = '%1$s disponibili, di cui %2$s in buoni pasto, solo alimentari';

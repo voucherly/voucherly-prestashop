@@ -319,6 +319,28 @@
       window.Voucherly.destroyComponent('express');
       expressMounted = null;
     }
+    showWalletUnavailable(false);
+  }
+
+  // Voucherly.js reports 0 when the provider shows no button on this device, and leaves its frame's space empty.
+  function showWalletUnavailable(unavailable) {
+    var container = document.getElementById('voucherly-wallet');
+    var message = document.querySelector('.voucherly-wallet-unavailable');
+    if (message) {
+      message.parentNode.removeChild(message);
+    }
+    if (!container) {
+      return;
+    }
+
+    container.hidden = unavailable;
+    if (unavailable) {
+      message = document.createElement('div');
+      message.className = 'alert alert-info voucherly-wallet-unavailable';
+      message.setAttribute('role', 'status');
+      message.textContent = cfg.walletUnavailableMessage;
+      container.parentNode.insertBefore(message, container.nextSibling);
+    }
   }
 
   function mountElement(current, paymentId) {
@@ -429,6 +451,7 @@
     }
 
     window.Voucherly.destroyComponent('express');
+    showWalletUnavailable(false);
     window.Voucherly.initExpress(
       {
         publicKey: cfg.publicKey,
@@ -439,6 +462,9 @@
         returnUrl: cfg.returnUrl,
         onWalletClick: walletFormIsComplete,
         onWalletConfirm: placeWalletOrder,
+        onResize: function (height) {
+          showWalletUnavailable(0 === height);
+        },
         onPaymentPartialComplete: onPartial,
         onPaymentError: onError,
       },

@@ -880,6 +880,7 @@ class Voucherly extends PaymentModule
             'orderFailedMessage' => html_entity_decode($this->l('We could not take your order. Check the details on this page.'), ENT_QUOTES, 'UTF-8'),
             'cancelLabel' => html_entity_decode($this->l('Cancel the payment'), ENT_QUOTES, 'UTF-8'),
             'cancelConfirm' => html_entity_decode($this->l('Cancel the payment? We refund what you already paid.'), ENT_QUOTES, 'UTF-8'),
+            'walletUnavailableMessage' => html_entity_decode($this->l('This payment method is not available on this device. Choose another method.'), ENT_QUOTES, 'UTF-8'),
         ]]);
     }
 
