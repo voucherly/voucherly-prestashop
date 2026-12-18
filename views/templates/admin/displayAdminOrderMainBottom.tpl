@@ -39,6 +39,15 @@
           <a href="{$refundFormLink|escape:'html':'UTF-8'}">{l s='Refund section' mod='voucherly'}</a>.
         </li>
       </ul>
+      {if $invoiceFields}
+        <h4>{$invoiceTitle|escape:'htmlall':'UTF-8'}</h4>
+        <dl class="row mb-0">
+          {foreach from=$invoiceFields key=label item=value}
+            <dt class="col-sm-4">{$label|escape:'htmlall':'UTF-8'}</dt>
+            <dd class="col-sm-8">{$value|escape:'htmlall':'UTF-8'}</dd>
+          {/foreach}
+        </dl>
+      {/if}
     </div>
   </div>
 </section>

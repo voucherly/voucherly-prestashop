@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "cb417968964f04df0f075c96e597525d",
+    "content-hash": "51687d4d1aaf18547b011d07128f2b7d",
     "packages": [
         {
             "name": "voucherly/voucherly-php-sdk",
-            "version": "v2.4.0",
+            "version": "v2.5.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/voucherly/voucherly-php-sdk.git",
-                "reference": "8fb738fa389078c8c0289a365ec3fe7b7e27e44a"
+                "reference": "ca5fc8e210d4aebdd6039ffedfc27ae8ac9ac615"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/voucherly/voucherly-php-sdk/zipball/8fb738fa389078c8c0289a365ec3fe7b7e27e44a",
-                "reference": "8fb738fa389078c8c0289a365ec3fe7b7e27e44a",
+                "url": "https://api.github.com/repos/voucherly/voucherly-php-sdk/zipball/ca5fc8e210d4aebdd6039ffedfc27ae8ac9ac615",
+                "reference": "ca5fc8e210d4aebdd6039ffedfc27ae8ac9ac615",
                 "shasum": ""
             },
             "require": {
@@ -57,9 +57,9 @@
             ],
             "support": {
                 "issues": "https://github.com/voucherly/voucherly-php-sdk/issues",
-                "source": "https://github.com/voucherly/voucherly-php-sdk/tree/v2.4.0"
+                "source": "https://github.com/voucherly/voucherly-php-sdk/tree/v2.5.0"
             },
-            "time": "2026-12-17T03:27:34+00:00"
+            "time": "2026-12-18T15:38:23+00:00"
         }
     ],
     "packages-dev": [

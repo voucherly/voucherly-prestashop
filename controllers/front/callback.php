@@ -162,6 +162,19 @@ class VoucherlyCallbackModuleFrontController extends ModuleFrontController
         $order = new Order((int) $this->module->currentOrder);
         VoucherlyCartPayment::delete($cartId);
 
+        // A cart split into several orders has one Payment, so each order keeps its invoice data.
+        $orderIds = [(int) $order->id];
+        foreach ($order->getBrother() as $brother) {
+            $orderIds[] = (int) $brother->id;
+        }
+        foreach ($orderIds as $orderId) {
+            try {
+                VoucherlyOrderInvoice::save($orderId, $payment);
+            } catch (Exception $ex) {
+                PrestaShopLogger::addLog('Voucherly: unable to save the invoice data of payment ' . $payment->id . ': ' . $ex->getMessage(), 3, $ex->getCode(), 'Order', $orderId, true);
+            }
+        }
+
         return [
             'ok' => true,
             'orderId' => $order->reference,

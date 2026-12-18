@@ -157,7 +157,17 @@ class Voucherly extends PaymentModule
         && $this->registerHook('paymentOptions')
         && $this->registerHook('displayAdminOrderMainBottom')
         && $this->registerHook('actionOrderStatusPostUpdate')
+        && $this->registerHook('displayOrderDetail')
+        && $this->registerInvoiceHooks()
         && $this->registerComponentHooks();
+    }
+
+    public function registerInvoiceHooks(): bool
+    {
+        return $this->registerHook('additionalCustomerAddressFields')
+        && $this->registerHook('actionValidateCustomerAddressForm')
+        && $this->registerHook('actionObjectAddressAddAfter')
+        && $this->registerHook('actionObjectAddressUpdateAfter');
     }
 
     public function registerComponentHooks(): bool
@@ -185,6 +195,7 @@ class Voucherly extends PaymentModule
         Configuration::deleteByName('VOUCHERLY_GATEWAYS_DATE');
         Configuration::deleteByName('VOUCHERLY_GATEWAYS_CONFIGURATION');
         Configuration::deleteByName('VOUCHERLY_CONFIRM_PAYMENT');
+        Configuration::deleteByName('VOUCHERLY_INVOICE_AVAILABILITY');
 
         return parent::uninstall();
     }
@@ -733,7 +744,24 @@ class Voucherly extends PaymentModule
             $params->{$name} = $value;
         }
 
-        return $this->getVoucherlyClient()->paymentGateways->list($params);
+        $list = $this->getVoucherlyClient()->paymentGateways->list($params);
+        VoucherlyInvoiceFields::rememberAvailability($list);
+
+        return $list;
+    }
+
+    // Whether Voucherly offers the invoice at checkout comes with the payment gateways; a failed read keeps the last answer.
+    public function refreshInvoiceAvailability()
+    {
+        if ('' === $this->getApiKey()) {
+            return;
+        }
+
+        try {
+            $this->fetchPaymentGatewayList([]);
+        } catch (Exception $ex) {
+            PrestaShopLogger::addLog('Voucherly: unable to read whether the invoice is offered: ' . $ex->getMessage(), 2, $ex->getCode(), null, null, true);
+        }
     }
 
     public static function getPaymentGatewayConfigurationId(VoucherlyApi\Model\PaymentGatewayList $list): ?string
@@ -809,6 +837,10 @@ class Voucherly extends PaymentModule
             ['media' => 'all', 'priority' => 150, 'server' => 'remote']
         );
 
+        if (in_array($this->context->controller->php_self ?? '', ['order', 'address'], true) && VoucherlyInvoiceFields::isShown()) {
+            $this->context->controller->registerJavascript('voucherly-invoice-fields', $this->getPathUri() . 'views/js/invoice-fields.js?v=' . $this->version, ['server' => 'remote', 'position' => 'bottom', 'priority' => 152]);
+        }
+
         if ('order' !== ($this->context->controller->php_self ?? '') || !Validate::isLoadedObject($this->context->cart)) {
             return;
         }
@@ -849,6 +881,41 @@ class Voucherly extends PaymentModule
             'cancelLabel' => html_entity_decode($this->l('Cancel the payment'), ENT_QUOTES, 'UTF-8'),
             'cancelConfirm' => html_entity_decode($this->l('Cancel the payment? We refund what you already paid.'), ENT_QUOTES, 'UTF-8'),
         ]]);
+    }
+
+    /**
+     * @return FormField[]
+     */
+    public function hookAdditionalCustomerAddressFields(array $params): array
+    {
+        $invoiceFields = new VoucherlyInvoiceFields($this);
+        if (!isset($params['fields']) || !is_array($params['fields'])) {
+            return $invoiceFields->getAddressFormFields((int) Tools::getValue('id_address'));
+        }
+
+        // PrestaShop appends a module's fields after the address, far from the company and VAT number they go with, so they are placed in the form itself.
+        $params['fields'] = $invoiceFields->addToAddressForm($params['fields'], $this->name, (int) Tools::getValue('id_address'));
+
+        return [];
+    }
+
+    // PrestaShop treats an empty answer as no answer, so the result travels as '1' or '0'; the errors on the fields stop the form either way.
+    public function hookActionValidateCustomerAddressForm(array $params): string
+    {
+        // The One Page Checkout of PrestaShop 9.2 validates its own forms, which are not a CustomerAddressForm.
+        return $params['form'] instanceof AbstractForm && !(new VoucherlyInvoiceFields($this))->validateAddressForm($params['form']) ? '0' : '1';
+    }
+
+    public function hookActionObjectAddressAddAfter(array $params)
+    {
+        if (($params['object'] ?? null) instanceof Address) {
+            VoucherlyInvoiceFields::saveFromValidatedForm($params['object']);
+        }
+    }
+
+    public function hookActionObjectAddressUpdateAfter(array $params)
+    {
+        $this->hookActionObjectAddressAddAfter($params);
     }
 
     public function hookPaymentOptions($params)
@@ -1282,9 +1349,60 @@ class Voucherly extends PaymentModule
             'moduleLogoImageSrc' => $this->getPathUri() . 'logo.png',
             'voucherlyDashboardLink' => $voucherlyDashboardLink,
             'refundFormLink' => $refundFormLink,
+            'invoiceTitle' => $this->l('Invoice requested'),
+            'invoiceFields' => $this->getInvoiceFields((int) $order->id),
         ]);
 
         return $this->context->smarty->fetch('module:voucherly/views/templates/admin/displayAdminOrderMainBottom.tpl');
+    }
+
+    public function hookDisplayOrderDetail(array $params)
+    {
+        if (!isset($params['order']) || !$params['order'] instanceof Order || $params['order']->module !== $this->name) {
+            return '';
+        }
+
+        $fields = $this->getInvoiceFields((int) $params['order']->id);
+        if ([] === $fields) {
+            return '';
+        }
+
+        $this->context->smarty->assign([
+            'invoiceTitle' => $this->l('Invoice requested'),
+            'invoiceFields' => $fields,
+        ]);
+
+        return $this->context->smarty->fetch('module:voucherly/views/templates/hook/displayOrderDetail.tpl');
+    }
+
+    /**
+     * @return array<string, string> label => value, empty when no invoice was requested
+     */
+    private function getInvoiceFields(int $orderId): array
+    {
+        $invoice = VoucherlyOrderInvoice::get($orderId);
+        if (null === $invoice) {
+            return [];
+        }
+
+        $holder = '' !== $invoice['company'] ? $invoice['company'] : trim($invoice['first_name'] . ' ' . $invoice['last_name']);
+        $street = trim($invoice['address1'] . ' ' . $invoice['address2']);
+        $place = trim($invoice['postcode'] . ' ' . $invoice['city'] . ('' !== $invoice['province'] ? ' (' . $invoice['province'] . ')' : ''));
+        $address = implode(', ', array_filter([$street, $place, $invoice['country']], static function (string $part): bool {
+            return '' !== $part;
+        }));
+
+        return array_filter([
+            $this->l('Invoice holder') => $holder,
+            $this->l('Tax code') => $invoice['tax_code'],
+            $this->l('VAT number') => $invoice['vat_number'],
+            $this->l('SDI code') => $invoice['sdi'],
+            $this->l('PEC') => $invoice['pec'],
+            $this->l('Invoice address') => $address,
+            $this->l('Invoice email') => $invoice['email'],
+        ], static function (string $value): bool {
+            return '' !== $value;
+        });
     }
 
     private function getDashboardPaymentLink(string $paymentId): string

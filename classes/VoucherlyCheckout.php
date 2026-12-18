@@ -412,7 +412,7 @@ class VoucherlyCheckout
             // The amount also catches a Payment changed outside this checkout, for example from the dashboard.
             if (!$storeChanged && $stored['hash'] === $hash && $stored['amount'] === (int) $payment->finalAmount) {
                 if ($detailsChanged) {
-                    $this->updatePaymentDetails($cart, $payment->id, $details);
+                    $payment = $this->updatePaymentDetails($cart, $payment, $details);
                     VoucherlyCartPayment::save((int) $cart->id, $payment->id, $stored['id_customer'], $hash, (int) $payment->finalAmount, $stored['store_key'], $stored['company_key'], $stored['configuration_key'], $storedDetailsKey);
                 }
 
@@ -510,7 +510,7 @@ class VoucherlyCheckout
 
         try {
             // No lines: a change of lines reloads the open component, which would lose what the customer typed in it.
-            $this->module->getVoucherlyClient()->payments->update($payment->id, $update);
+            $payment = $this->module->getVoucherlyClient()->payments->update($payment->id, $update);
         } catch (ApiException $ex) {
             if (409 !== $ex->getStatusCode() || 'PAYMENT_IN_PROGRESS' !== $ex->getErrorCode()) {
                 throw $ex;
@@ -519,7 +519,7 @@ class VoucherlyCheckout
             // Once part of the Payment is paid only its metadata can change, and the callback needs nothing else.
             $metadataOnly = new UpdatePaymentRequest();
             $metadataOnly->metadata = $update->metadata;
-            $this->module->getVoucherlyClient()->payments->update($payment->id, $metadataOnly);
+            $payment = $this->module->getVoucherlyClient()->payments->update($payment->id, $metadataOnly);
         }
 
         return $payment;
@@ -546,6 +546,11 @@ class VoucherlyCheckout
 
         if ($ex instanceof ApiException && 'PAYMENT_IN_PROGRESS' === $ex->getErrorCode()) {
             return $this->getPaidCartChangedMessage($this->getPaidSessionPayment($cart));
+        }
+
+        $invoiceMessage = $ex instanceof ApiException ? VoucherlyInvoiceFields::getApiErrorMessage($this->module, $ex) : null;
+        if (null !== $invoiceMessage) {
+            return VoucherlyInvoiceFields::getPaymentStepMessage($this->module, $invoiceMessage);
         }
 
         return $this->getUnavailableMessage();
@@ -688,21 +693,34 @@ class VoucherlyCheckout
             $details->address = $postalAddress;
         }
 
+        if ($details instanceof PaymentBillingDetails) {
+            foreach (VoucherlyInvoiceFields::getBillingValues($address) as $property => $value) {
+                $details->{$property} = $value;
+            }
+        }
+
         return $hasDetails || $hasAddress ? $details : null;
     }
 
     // The details help some payment methods, such as Floa, fill their forms: a refusal must not stop the customer from paying.
-    private function updatePaymentDetails(Cart $cart, string $paymentId, array $details)
+    private function updatePaymentDetails(Cart $cart, Payment $payment, array $details): Payment
     {
         $update = new UpdatePaymentRequest();
         $update->billingDetails = $details['billing'];
         $update->shippingDetails = $details['shipping'];
 
         try {
-            $this->module->getVoucherlyClient()->payments->update($paymentId, $update);
+            $payment = $this->module->getVoucherlyClient()->payments->update($payment->id, $update);
         } catch (ApiException $ex) {
-            PrestaShopLogger::addLog('Voucherly: unable to update the billing and shipping details of payment ' . $paymentId . ': ' . $ex->getMessage(), 2, $ex->getCode(), 'Cart', (int) $cart->id, true);
+            // Invoice data Voucherly refuses would leave the Payment with the previous ones, so the customer is told now rather than invoiced on those.
+            if (null !== VoucherlyInvoiceFields::getApiErrorMessage($this->module, $ex)) {
+                throw $ex;
+            }
+
+            PrestaShopLogger::addLog('Voucherly: unable to update the billing and shipping details of payment ' . $payment->id . ': ' . $ex->getMessage(), 2, $ex->getCode(), 'Cart', (int) $cart->id, true);
         }
+
+        return $payment;
     }
 
     public function createPayment(CreatePaymentRequest $request, int $customerId): Payment

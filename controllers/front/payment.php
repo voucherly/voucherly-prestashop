@@ -49,7 +49,21 @@ class VoucherlyPaymentModuleFrontController extends ModuleFrontController
         } catch (Exception $ex) {
             PrestaShopLogger::addLog('Voucherly: unable to create the payment: ' . $ex->getMessage(), 3, $ex->getCode(), 'Cart', (int) $cart->id, true);
 
-            $this->warning[] = $this->module->l('An issue has occurred, please try again. If the problem persists, please contact customer service.', 'payment');
+            $invoiceMessage = $ex instanceof VoucherlyApi\Exception\ApiException ? VoucherlyInvoiceFields::getApiErrorMessage($this->module, $ex) : null;
+            if (null !== $invoiceMessage) {
+                $this->errors[] = VoucherlyInvoiceFields::getPaymentStepMessage($this->module, $invoiceMessage);
+            } else {
+                $this->warning[] = $this->module->l('An issue has occurred, please try again. If the problem persists, please contact customer service.', 'payment');
+            }
+            $this->redirectWithNotifications($this->context->link->getPageLink('order', true, (int) $this->context->language->id));
+
+            exit;
+        }
+
+        // The customer completes the invoice data in the invoice address, where the order keeps them, rather than on the hosted page; the unpaid Payment expires on its own.
+        $invoiceMessage = VoucherlyInvoiceFields::getMissingMessage($this->module, VoucherlyInvoiceFields::getMissing($payment));
+        if (null !== $invoiceMessage) {
+            $this->errors[] = VoucherlyInvoiceFields::getPaymentStepMessage($this->module, $invoiceMessage);
             $this->redirectWithNotifications($this->context->link->getPageLink('order', true, (int) $this->context->language->id));
 
             exit;

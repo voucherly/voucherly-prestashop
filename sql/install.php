@@ -36,6 +36,8 @@ $sql[] = 'CREATE TABLE IF NOT EXISTS `' . pSQL(_DB_PREFIX_) . 'voucherly_users` 
 
 $sql[] = VoucherlyCartPayment::getCreateTableQuery();
 $sql[] = VoucherlyStoreGateways::getCreateTableQuery();
+$sql[] = VoucherlyOrderInvoice::getCreateTableQuery();
+$sql[] = VoucherlyInvoiceFields::getCreateTableQuery();
 
 foreach ($sql as $query) {
     if (Db::getInstance()->execute($query) == false) {

@@ -36,7 +36,11 @@ function upgrade_module_2_3_0($module)
         && Configuration::updateValue('VOUCHERLY_GATEWAYS_CONFIGURATION', '')
         && Configuration::updateValue('VOUCHERLY_CONFIRM_PAYMENT', '')
         && $module->registerHook('actionOrderStatusPostUpdate')
+        && $module->registerHook('displayOrderDetail')
         && Db::getInstance()->execute(VoucherlyCartPayment::getCreateTableQuery())
         && Db::getInstance()->execute(VoucherlyStoreGateways::getCreateTableQuery())
+        && Db::getInstance()->execute(VoucherlyOrderInvoice::getCreateTableQuery())
+        && Db::getInstance()->execute(VoucherlyInvoiceFields::getCreateTableQuery())
+        && $module->registerInvoiceHooks()
         && $module->registerComponentHooks();
 }

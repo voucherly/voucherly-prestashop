@@ -80,11 +80,14 @@ class VoucherlyComponentModuleFrontController extends ModuleFrontController
         VoucherlyCartPayment::unlock((int) $cart->id);
 
         if (null !== $error || null === $payment) {
-            $this->respond(null !== $error && $this->isPaymentInProgress($error) ? 409 : 502, [
+            $this->respond(null !== $error && ($this->isPaymentInProgress($error) || $this->isInvoiceRefused($error)) ? 409 : 502, [
                 'message' => null !== $error ? $checkout->getCustomerMessage($error, $cart) : $checkout->getUnavailableMessage(),
                 'cancellable' => null !== $error && $this->isPaymentInProgress($error),
             ]);
         }
+
+        // Voucherly would refuse to start the payment, and the invoice address is changed back at the address step.
+        $this->respondIfInvoiceIncomplete($payment);
 
         $data = ['paymentId' => $payment->id];
         if (0 < (int) $payment->paidAmount) {
@@ -107,15 +110,17 @@ class VoucherlyComponentModuleFrontController extends ModuleFrontController
         }
 
         try {
-            $checkout->confirmSessionPayment($cart, $this->context->customer, '1' === Tools::getValue('wallet'));
+            $payment = $checkout->confirmSessionPayment($cart, $this->context->customer, '1' === Tools::getValue('wallet'));
         } catch (Exception $ex) {
             PrestaShopLogger::addLog('Voucherly: unable to confirm the checkout payment: ' . $ex->getMessage(), 2, $ex->getCode(), 'Cart', (int) $cart->id, true);
 
-            $this->respond($ex instanceof UnexpectedValueException || $this->isPaymentInProgress($ex) ? 409 : 502, [
+            $this->respond($ex instanceof UnexpectedValueException || $this->isPaymentInProgress($ex) || $this->isInvoiceRefused($ex) ? 409 : 502, [
                 'message' => $checkout->getCustomerMessage($ex, $cart),
                 'cancellable' => $this->isPaymentInProgress($ex),
             ]);
         }
+
+        $this->respondIfInvoiceIncomplete($payment);
 
         $this->respond(200, ['ok' => true]);
     }
@@ -162,6 +167,20 @@ class VoucherlyComponentModuleFrontController extends ModuleFrontController
         }
 
         return false;
+    }
+
+    private function respondIfInvoiceIncomplete(VoucherlyApi\Model\Payment $payment)
+    {
+        $message = VoucherlyInvoiceFields::getMissingMessage($this->module, VoucherlyInvoiceFields::getMissing($payment));
+        if (null !== $message) {
+            $this->respond(409, ['message' => VoucherlyInvoiceFields::getPaymentStepMessage($this->module, $message)]);
+        }
+    }
+
+    // The customer fixes the invoice address; a 502 would also have its message replaced by proxies such as Cloudflare.
+    private function isInvoiceRefused(Exception $ex): bool
+    {
+        return $ex instanceof VoucherlyApi\Exception\ApiException && null !== VoucherlyInvoiceFields::getApiErrorMessage($this->module, $ex);
     }
 
     private function isPaymentInProgress(Exception $ex): bool

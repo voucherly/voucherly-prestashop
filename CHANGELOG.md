@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.3.0] - 2026-12-13
+## [2.3.0] - 2026-12-18
 
 - New Checkout setting: with Voucherly components, the default on a new install, each Voucherly payment method gets its own row at checkout and the customer pays without leaving the shop, also in the One Page Checkout of PrestaShop 9.2; shops that update keep the hosted checkout
 - Meal vouchers share one "Pay with meal vouchers" row; names, logos and order of the rows come from Voucherly
@@ -12,7 +12,8 @@
 - New `actionVoucherlyPaymentStore` hook to assign the payment to one of the merchant's stores; the checkout shows the payment methods of that store
 - New "Confirm the payment" setting: confirm every Voucherly payment as soon as the customer pays, or when the order reaches a chosen status and cancel it when the order is cancelled before; left empty, the auto-confirm of the Voucherly Dashboard applies as before
 - The invoice and delivery addresses of the cart go to Voucherly with the payment and prefill the forms of payment methods such as Floa
-- Update voucherly/voucherly-php-sdk to 2.4.0
+- When Voucherly issues receipts and invoices for the merchant, the customer can ask for the invoice in the address form, with the tax code of a private person or the company, VAT number, SDI code and PEC of a business; Voucherly issues the invoice, or the receipt when none is asked, and an invoiced order keeps its invoice data (holder, tax code, VAT number, SDI code, PEC, address) in the order page of the back office and in the customer's order details
+- Update voucherly/voucherly-php-sdk to 2.5.0
 
 ## [2.2.0] - 2026-12-11
 
