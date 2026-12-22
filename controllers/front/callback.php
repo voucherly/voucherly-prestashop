@@ -143,9 +143,10 @@ class VoucherlyCallbackModuleFrontController extends ModuleFrontController
         $this->context->currency = $currency;
         $this->context->language = new Language((int) $customer->id_lang);
 
+        $stateId = $this->module->getPaidOrderStateId($payment);
         $this->module->validateOrder(
             (int) $cart->id,
-            (int) Configuration::get('PS_OS_WS_PAYMENT'),
+            $stateId,
             round(min($payment->paidAmount, $payment->finalAmount) / 100, 2),
             $this->module->displayName,
             null,
@@ -172,6 +173,10 @@ class VoucherlyCallbackModuleFrontController extends ModuleFrontController
                 VoucherlyOrderInvoice::save($orderId, $payment);
             } catch (Exception $ex) {
                 PrestaShopLogger::addLog('Voucherly: unable to save the invoice data of payment ' . $payment->id . ': ' . $ex->getMessage(), 3, $ex->getCode(), 'Order', $orderId, true);
+            }
+
+            if ($stateId !== (int) Configuration::get('PS_OS_WS_PAYMENT')) {
+                $this->module->addOrderNote(new Order($orderId), $this->module->l('Voucherly payment authorized. It is confirmed when the order reaches the status chosen in the Voucherly settings: before then, edit the order to remove the products not delivered.', 'callback'));
             }
         }
 

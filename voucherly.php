@@ -30,6 +30,7 @@ class Voucherly extends PaymentModule
     public const CHECKOUT_COMPONENTS = 'components';
     public const CHECKOUT_HOSTED = 'hosted';
     public const CONFIRM_ON_PAYMENT = 'payment';
+    public const AWAITING_CONFIRMATION_STATE = 'VOUCHERLY_OS_AWAITING_CONFIRMATION';
 
     private const DASHBOARD_URL = 'https://dashboard.voucherly.it';
     private const DASHBOARD_API_KEY_URL = self::DASHBOARD_URL . '/developer/api-key';
@@ -178,7 +179,52 @@ class Voucherly extends PaymentModule
         && $this->registerHook('actionOrderStatusPostUpdate')
         && $this->registerHook('displayOrderDetail')
         && $this->registerInvoiceHooks()
-        && $this->registerComponentHooks();
+        && $this->registerComponentHooks()
+        && $this->installAwaitingConfirmationState();
+    }
+
+    // As the Stripe module does when it does not capture at once, a payment waiting for its confirmation status gives the order a state of its own, not paid.
+    // Uninstall keeps it and its key, because orders keep their states: installing again reuses it.
+    public function installAwaitingConfirmationState(): bool
+    {
+        $state = new OrderState((int) Configuration::get(self::AWAITING_CONFIRMATION_STATE));
+        if (Validate::isLoadedObject($state) && !$state->deleted) {
+            return true;
+        }
+
+        $state = new OrderState();
+        foreach (Language::getLanguages(false) as $language) {
+            $state->name[(int) $language['id_lang']] = 'it' === $language['iso_code'] ? 'In attesa di conferma Voucherly' : 'Waiting for Voucherly confirmation';
+        }
+        $state->module_name = $this->name;
+        $state->color = '#4169E1';
+        $state->logable = true;
+        $state->send_email = false;
+        $state->invoice = false;
+        $state->paid = false;
+        $state->unremovable = true;
+        if (!$state->add()) {
+            return false;
+        }
+
+        // The back office shows a state's icon from img/os, and a missing one is a broken image.
+        @copy(_PS_MODULE_DIR_ . $this->name . '/views/img/order-state.gif', _PS_ORDER_STATE_IMG_DIR_ . (int) $state->id . '.gif');
+
+        return Configuration::updateValue(self::AWAITING_CONFIRMATION_STATE, (int) $state->id);
+    }
+
+    // The order waits in its own state only for a confirmation at an order status; a status that is the one the callback gives confirms at once.
+    public function getPaidOrderStateId(VoucherlyApi\Model\Payment $payment): int
+    {
+        $paidStateId = (int) Configuration::get('PS_OS_WS_PAYMENT');
+        $confirmPayment = (string) Configuration::get('VOUCHERLY_CONFIRM_PAYMENT');
+        if (!ctype_digit($confirmPayment) || (int) $confirmPayment === $paidStateId || VoucherlyApi\Enum\PaymentStatus::PAID !== $payment->status) {
+            return $paidStateId;
+        }
+
+        $state = new OrderState((int) Configuration::get(self::AWAITING_CONFIRMATION_STATE));
+
+        return Validate::isLoadedObject($state) && !$state->deleted ? (int) $state->id : $paidStateId;
     }
 
     public function registerInvoiceHooks(): bool
@@ -379,7 +425,7 @@ class Voucherly extends PaymentModule
                     [
                         'type' => 'select',
                         'label' => $this->l('Confirm the payment'),
-                        'desc' => $this->l('Leave empty to follow the auto-confirm set on the Voucherly Dashboard. With "On payment" Voucherly confirms the payment as soon as the customer pays. With an order status the payment is confirmed when the order reaches that status, and an order cancelled before cancels the payment and refunds what was already charged. A card authorization expires after a few days: a payment confirmed later is not collected.'),
+                        'desc' => $this->l('Leave empty to follow the auto-confirm set on the Voucherly Dashboard. With "On payment" Voucherly confirms the payment as soon as the customer pays. With an order status the payment is confirmed when the order reaches that status, and an order cancelled before cancels the payment and refunds what was already charged. Until then the paid order waits in the "Waiting for Voucherly confirmation" state: the products removed from it and the quantities lowered are not charged. A card authorization expires after a few days: a payment confirmed later is not collected.'),
                         'name' => 'VOUCHERLY_CONFIRM_PAYMENT',
                         'required' => false,
                         'options' => [
@@ -1171,7 +1217,7 @@ class Voucherly extends PaymentModule
         if (!$confirms) {
             $this->cancelOrderPayment($order, $paymentId, (int) $confirmPayment);
         } elseif ($this->isEveryOtherOrderOfCartAtStatus($order, (int) $confirmPayment)) {
-            $this->confirmOrderPayment($order, $paymentId);
+            $this->confirmOrderPayment($order, $paymentId, array_merge([$order], $this->getOtherActiveOrdersOfCart($order)));
         } else {
             $this->addOrderNote($order, $this->l('This order shares its Voucherly payment with other orders of the same cart: the payment will be confirmed when all of them that are not cancelled reach this status.'));
         }
@@ -1216,8 +1262,8 @@ class Voucherly extends PaymentModule
             ['id' => self::CONFIRM_ON_PAYMENT, 'name' => $this->l('On payment')],
         ];
 
-        // A payment cannot be confirmed by an order that is not going to be delivered.
-        $excludedStatusIds = array_map('intval', [Configuration::get('PS_OS_CANCELED'), Configuration::get('PS_OS_REFUND'), Configuration::get('PS_OS_ERROR')]);
+        // A payment cannot be confirmed by an order that is not going to be delivered, nor by the state that waits for the confirmation.
+        $excludedStatusIds = array_map('intval', [Configuration::get('PS_OS_CANCELED'), Configuration::get('PS_OS_REFUND'), Configuration::get('PS_OS_ERROR'), Configuration::get(self::AWAITING_CONFIRMATION_STATE)]);
         foreach (OrderState::getOrderStates((int) $this->context->language->id) as $orderState) {
             if (!in_array((int) $orderState['id_order_state'], $excludedStatusIds, true)) {
                 $options[] = ['id' => (string) $orderState['id_order_state'], 'name' => (string) $orderState['name']];
@@ -1227,11 +1273,26 @@ class Voucherly extends PaymentModule
         return $options;
     }
 
-    // A failed confirmation does not stop the status change: the merchant sees the note and settles the payment on the Voucherly Dashboard.
-    private function confirmOrderPayment(Order $order, string $paymentId)
+    /**
+     * A failed confirmation does not stop the status change: the merchant sees the note and settles the payment on the Voucherly Dashboard.
+     *
+     * @param Order[] $deliveredOrders the orders of the cart whose products are delivered
+     */
+    private function confirmOrderPayment(Order $order, string $paymentId, array $deliveredOrders)
     {
+        $payment = null;
+        $request = null;
+
         try {
-            $payment = $this->getVoucherlyClient()->payments->confirm($paymentId);
+            $params = new VoucherlyApi\Request\RetrievePaymentParams();
+            $params->include = [VoucherlyApi\Enum\PaymentInclude::LINES];
+            $payment = $this->getVoucherlyClient()->payments->retrieve($paymentId, $params);
+            if (VoucherlyApi\Enum\PaymentStatus::CONFIRMED === $payment->status) {
+                return;
+            }
+
+            $request = $this->getDeliveredLinesRequest($deliveredOrders, $payment);
+            $payment = $this->getVoucherlyClient()->payments->confirm($paymentId, $request);
             $error = VoucherlyApi\Enum\PaymentStatus::CONFIRMED === $payment->status ? null : 'Payment status ' . $payment->status;
         } catch (VoucherlyApi\Exception\ApiException $e) {
             if ('ALREADY_CONFIRMED' === $e->getErrorCode()) {
@@ -1242,14 +1303,115 @@ class Voucherly extends PaymentModule
             $error = $e->getMessage();
         }
 
-        if (null === $error) {
+        if (null === $error && null === $request) {
             $this->addOrderNote($order, $this->l('Voucherly payment confirmed.'));
+
+            return;
+        }
+
+        if (null === $error && null !== $payment) {
+            // A voucher is captured at payment, so a confirmation below it refunds the difference: the confirmed amount still counts it.
+            $refundedAmount = (int) $payment->refundedAmount;
+            $note = sprintf($this->l('Voucherly payment confirmed for the products delivered: %s charged.'), $this->formatOrderAmount($order, ((int) $payment->confirmedAmount - $refundedAmount) / 100));
+            if ($refundedAmount > 0) {
+                $note .= ' ' . sprintf($this->l('%s already charged is refunded.'), $this->formatOrderAmount($order, $refundedAmount / 100));
+            }
+            $this->addOrderNote($order, $note);
 
             return;
         }
 
         PrestaShopLogger::addLog('Voucherly: could not confirm payment ' . $paymentId . ': ' . $error, 3, null, 'Order', (int) $order->id, true);
         $this->addOrderNote($order, sprintf($this->l('Voucherly could not confirm the payment: %s'), $error));
+    }
+
+    /**
+     * Voucherly takes back every line of the Payment with the quantity delivered, so a product removed from the orders of the cart, or in an order cancelled, goes with 0.
+     * A product line is paired by its externalId, which the order line gives back; a Payment created before it was sent pairs by product.externalId in order, as Voucherly pairs lines of the same product.
+     * Shipping keeps its quantity, because the Payment has a single shipping line for every carrier of the cart.
+     * Null when the orders still match the Payment, so an unchanged order is confirmed in full as before.
+     *
+     * @param Order[] $orders
+     */
+    private function getDeliveredLinesRequest(array $orders, VoucherlyApi\Model\Payment $payment): ?VoucherlyApi\Request\ConfirmPaymentRequest
+    {
+        $quantities = [];
+        $names = [];
+        $lineIdsByProduct = [];
+        foreach ($orders as $order) {
+            foreach ($order->getOrderDetailList() as $detail) {
+                $lineId = VoucherlyCheckout::getLineExternalId((int) $detail['product_id'], (int) $detail['product_attribute_id'], (int) $detail['id_customization']);
+                $quantities[$lineId] = ($quantities[$lineId] ?? 0) + (int) $detail['product_quantity'];
+                $names[$lineId] = (string) $detail['product_name'];
+                $lineIdsByProduct[(string) $detail['product_id']][] = $lineId;
+            }
+        }
+
+        $lines = [];
+        $changed = false;
+        foreach ($payment->lines ?? [] as $paymentLine) {
+            if (VoucherlyApi\Enum\LineType::PREAUTHORIZATION_MARGIN === $paymentLine->lineType) {
+                continue;
+            }
+
+            $key = (string) $paymentLine->productExternalId1;
+            $lineId = $paymentLine->externalId;
+            if (null === $lineId && '' !== $key && 0 !== strpos($key, 'shipping_') && VoucherlyApi\Enum\LineOrigin::STANDARD === ($paymentLine->origin ?? VoucherlyApi\Enum\LineOrigin::STANDARD)) {
+                $lineId = '';
+                foreach ($lineIdsByProduct[$key] ?? [] as $index => $candidate) {
+                    unset($lineIdsByProduct[$key][$index]);
+                    if (isset($quantities[$candidate])) {
+                        $lineId = $candidate;
+                        break;
+                    }
+                }
+            }
+
+            $quantity = $paymentLine->quantity;
+            if (null !== $lineId) {
+                $quantity = $quantities[$lineId] ?? 0;
+                unset($quantities[$lineId]);
+            }
+            $changed = $changed || $quantity !== $paymentLine->quantity;
+
+            $line = new VoucherlyApi\Request\ConfirmPaymentRequestLine();
+            $line->quantity = $quantity;
+            if (null !== $paymentLine->externalId) {
+                $line->externalId = $paymentLine->externalId;
+            } elseif (null !== $paymentLine->productId) {
+                $line->productId = $paymentLine->productId;
+            } else {
+                $line->product = new VoucherlyApi\Request\ConfirmPaymentRequestLineProduct();
+                if ('' !== $key) {
+                    $line->product->externalId = $key;
+                } else {
+                    $line->product->name = $paymentLine->productName;
+                    $line->product->variant = $paymentLine->productVariant;
+                }
+            }
+            $lines[] = $line;
+        }
+
+        $added = [];
+        foreach ($quantities as $lineId => $quantity) {
+            if (0 < $quantity) {
+                $added[] = $names[$lineId];
+            }
+        }
+        if ([] !== $added) {
+            throw new Exception(sprintf($this->l('the order has products the Voucherly payment does not have (%s)'), implode(', ', $added)));
+        }
+
+        if (!$changed) {
+            return null;
+        }
+
+        $request = new VoucherlyApi\Request\ConfirmPaymentRequest();
+        $request->lines = $lines;
+        // Meal vouchers are captured at payment, so a lower confirmation gives back the excess.
+        $request->refundMode = VoucherlyApi\Enum\RefundMode::GATEWAY_OR_CREDIT;
+
+        return $request;
     }
 
     // Refund, not void: void takes only a Requested Payment, while refund releases the uncaptured authorizations of a Paid one and gives back what is already captured, such as meal vouchers.
@@ -1263,13 +1425,14 @@ class Voucherly extends PaymentModule
                 return;
             }
 
-            // Refunding a Paid Payment releases its authorizations in full, so while other orders of the cart are still to deliver this order's share is refunded only after the confirmation.
-            if ([] !== $this->getOtherActiveOrdersOfCart($order)) {
-                $this->addSplitOrderRefundNote($order, $paymentId);
+            // Refunding a Paid Payment releases its authorizations in full, so while other orders of the cart are still to deliver the confirmation leaves this order's products out.
+            $otherOrders = $this->getOtherActiveOrdersOfCart($order);
+            if ([] !== $otherOrders) {
+                $this->addSplitOrderCancelNote($order, $paymentId);
 
                 // The cancelled order may have been the last one the confirmation was waiting for.
                 if ($this->isEveryOtherOrderOfCartAtStatus($order, $confirmStatusId)) {
-                    $this->confirmOrderPayment($order, $paymentId);
+                    $this->confirmOrderPayment($order, $paymentId, $otherOrders);
                 }
 
                 return;
@@ -1306,16 +1469,23 @@ class Voucherly extends PaymentModule
         return null !== $locale ? $locale->formatPrice($amount, $currency->iso_code) : sprintf('%.2f %s', $amount, $currency->iso_code);
     }
 
-    private function addSplitOrderRefundNote(Order $order, string $paymentId)
+    // The Payment has one shipping line for every carrier of the cart, so the confirmation still charges the shipping of a cancelled order: only that is left to the merchant.
+    private function addSplitOrderCancelNote(Order $order, string $paymentId)
     {
-        $amount = $this->formatOrderAmount($order, (float) $order->total_paid_tax_incl);
+        $note = $this->l('This order shares its Voucherly payment with other orders of the same cart, so cancelling it does not cancel the payment: its products are not charged when the payment is confirmed, that is when the other orders are fulfilled.');
 
-        PrestaShopLogger::addLog('Voucherly: order cancelled, payment ' . $paymentId . ' is shared with other orders of the cart and needs a manual refund of ' . $amount, 2, null, 'Order', (int) $order->id, true);
-        $this->addOrderNote($order, sprintf($this->l('This order shares its Voucherly payment with other orders of the same cart, so cancelling it does not cancel the payment. Once the payment is confirmed, that is when the other orders are fulfilled, refund %1$s for this order from the payment page on the Voucherly Dashboard: %2$s'), $amount, $this->getDashboardPaymentLink($paymentId)));
+        $shippingAmount = (float) $order->total_shipping_tax_incl;
+        if ($shippingAmount > 0) {
+            $amount = $this->formatOrderAmount($order, $shippingAmount);
+            PrestaShopLogger::addLog('Voucherly: order cancelled, payment ' . $paymentId . ' is shared with other orders of the cart and needs a manual refund of the shipping, ' . $amount, 2, null, 'Order', (int) $order->id, true);
+            $note .= ' ' . sprintf($this->l('Its shipping is charged with the others: once the payment is confirmed, refund %1$s from the payment page on the Voucherly Dashboard: %2$s'), $amount, $this->getDashboardPaymentLink($paymentId));
+        }
+
+        $this->addOrderNote($order, $note);
     }
 
     // The order page shows the messages of the order's customer thread; a private one is seen only by the merchant.
-    private function addOrderNote(Order $order, string $note)
+    public function addOrderNote(Order $order, string $note)
     {
         try {
             $customer = new Customer((int) $order->id_customer);

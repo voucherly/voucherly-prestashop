@@ -920,6 +920,7 @@ class VoucherlyCheckout
             $lineProduct->taxRate = (float) $product['rate'];
 
             $line = new PaymentLineRequest();
+            $line->externalId = self::getLineExternalId((int) $product['id_product'], (int) $product['id_product_attribute'], (int) ($product['id_customization'] ?? 0));
             $line->unitAmount = (int) round($product['price_without_reduction'] * 100);
             if ($product['price_wt']) {
                 $unitDiscountedAmount = (int) round($product['price_wt'] * 100);
@@ -961,6 +962,12 @@ class VoucherlyCheckout
         }
 
         return $lines;
+    }
+
+    // The order keeps product, combination and customization of each line, so the confirmation finds the Payment line of an order line without storing anything.
+    public static function getLineExternalId(int $productId, int $productAttributeId, int $customizationId): string
+    {
+        return $productId . '-' . $productAttributeId . '-' . $customizationId;
     }
 
     private function isFoodProduct(int $productId): bool
