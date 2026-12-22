@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.4.0] - 2026-12-23
+
+- With Voucherly components the checkout shows only the Voucherly methods that can pay the cart: a method below its minimum amount, meal vouchers when nothing left in the cart can be paid with them, and the Voucherly credit or company prepaid allowance the customer cannot use are left out
+- When "Confirm the payment" is an order status, a paid order waits in the new "Waiting for Voucherly confirmation" status, so the merchant can remove the products missing after picking; the confirmation then charges only the products delivered
+- When one order of a cart split among several carriers is cancelled, its products are left out of the confirmation instead of refunding the whole payment
+- Cart rules go to Voucherly with their name and code, shown on the payment page, and the confirmation sends back what each one takes off the delivered order, also for a cart rule added in the back office
+- The payment matches the order total to the cent with every rounding setting of PrestaShop; gift wrapping is sent as its own line
+- Update voucherly/voucherly-php-sdk to 2.6.0
+
 ## [2.3.1] - 2026-12-18
 
 - A product line whose price is above its catalogue price no longer makes Voucherly refuse the payment
