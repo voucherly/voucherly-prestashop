@@ -27,7 +27,6 @@ use VoucherlyApi\Enum\LineType;
 use VoucherlyApi\Enum\PaymentMode;
 use VoucherlyApi\Enum\PaymentStatus;
 use VoucherlyApi\Exception\ApiException;
-use VoucherlyApi\Model\CustomerPrepaidBalance;
 use VoucherlyApi\Model\Payment;
 use VoucherlyApi\Model\PaymentAddress;
 use VoucherlyApi\Model\PaymentBillingDetails;
@@ -39,8 +38,6 @@ use VoucherlyApi\Request\CreatePaymentRequestStore;
 use VoucherlyApi\Request\PaymentDiscountRequest;
 use VoucherlyApi\Request\PaymentLineRequest;
 use VoucherlyApi\Request\PaymentLineRequestProduct;
-use VoucherlyApi\Request\RetrieveCustomerParams;
-use VoucherlyApi\Request\RetrieveCustomerPrepaidBalanceParams;
 use VoucherlyApi\Request\UpdatePaymentRequest;
 use VoucherlyApi\Request\UpdatePaymentRequestCustomer;
 
@@ -61,11 +58,8 @@ class VoucherlyCheckout
     /** @var Context */
     private $context;
 
-    /** @var array{amount: int|null, voucher: int}|null */
-    private $customerWallet;
-
-    /** @var array{balance: CustomerPrepaidBalance|null}|null */
-    private $customerPrepaidBalance;
+    /** @var array{cartId: int, checkout: array{rows: string[], wallet: ?array, prepaid: ?array}|null}|null */
+    private $cartCheckout;
 
     /** @var array{cartId: int, payment: Payment|null}|null */
     private $paidSessionPayment;
@@ -97,9 +91,20 @@ class VoucherlyCheckout
             return [];
         }
 
+        return array_values(self::buildComponentRows($module, $module->getCheckout()->getGatewaysJson(Context::getContext()->cart)));
+    }
+
+    /**
+     * The rows of a list of gateways, keyed by row id: the configuration's catalog gives the rows the checkout draws, the checkout of the cart the ones available now.
+     * The customer's credit and company prepaid quota are rows too, as on the hosted page.
+     *
+     * @param string|false|null $gatewaysJson
+     *
+     * @return array<string, object>
+     */
+    private static function buildComponentRows(Voucherly $module, $gatewaysJson): array
+    {
         $rows = [];
-        // The customer's credit and company prepaid quota are rows too, as on the hosted page: each shows only to a customer who has some.
-        $gatewaysJson = $module->getCheckout()->getGatewaysJson(Context::getContext()->cart);
         foreach (Voucherly::getCheckoutGateways($gatewaysJson, [self::WALLET_GATEWAY_ID, self::PREPAID_GATEWAY_ID]) as $gateway) {
             $methods = $gateway->methods ?? [];
             if ([] === $methods) {
@@ -144,27 +149,27 @@ class VoucherlyCheckout
             }
         }
 
-        return array_values($rows);
+        return $rows;
     }
 
+    /**
+     * Whether Voucherly offers the row for the cart, from the checkout of the cart: a method below its minimum, meal vouchers once the food part is paid, the credit or prepaid quota of a customer who has none are left out.
+     * Without that answer every row stays and the component is the last filter, except credit and prepaid quota, which only the answer tells from a customer who has none.
+     */
     public function isRowAvailable($row, Cart $cart): bool
     {
-        if ([self::WALLET_GATEWAY_ID] === $row->allowed) {
-            // A customer without credit still sees the row, to top it up from the checkout.
-            return null !== $this->getCustomerWalletAmount();
+        $checkout = $this->getCartCheckout($cart);
+        if (null === $checkout) {
+            return [self::WALLET_GATEWAY_ID] !== $row->allowed && [self::PREPAID_GATEWAY_ID] !== $row->allowed;
         }
 
-        if ([self::PREPAID_GATEWAY_ID] === $row->allowed) {
-            return $this->hasPrepaidBalance($cart);
-        }
-
-        return [self::MEAL_VOUCHER_TYPE] !== $row->allowed || $this->hasRemainingVoucherAmount($cart);
+        return in_array($row->id, $checkout['rows'], true);
     }
 
     public function getRowNote($row, Cart $cart): ?string
     {
         if ([self::WALLET_GATEWAY_ID] === $row->allowed) {
-            return $this->getWalletNote();
+            return $this->getWalletNote($cart);
         }
 
         if ([self::PREPAID_GATEWAY_ID] === $row->allowed) {
@@ -174,41 +179,17 @@ class VoucherlyCheckout
         return null;
     }
 
-    // The Voucherly credit of the logged-in customer, in cents, read once per request; null without a Voucherly customer or when it cannot be read.
-    public function getCustomerWalletAmount(): ?int
+    public function getWalletNote(Cart $cart): ?string
     {
-        if (null === $this->customerWallet) {
-            $this->customerWallet = ['amount' => null, 'voucher' => 0];
-            $customerId = $this->getLoggedVoucherlyCustomerId();
-
-            if ('' !== $customerId) {
-                try {
-                    $params = new RetrieveCustomerParams();
-                    $params->include = ['Wallet'];
-                    $customer = $this->module->getVoucherlyClient()->customers->retrieve($customerId, $params);
-                    $this->customerWallet = [
-                        'amount' => (int) ($customer->wallet->totalAmount ?? 0),
-                        'voucher' => (int) ($customer->wallet->totalVoucherAmount ?? 0),
-                    ];
-                } catch (Exception $ex) {
-                    // Without the balance the credit row is left out, and the customer can still pay with any other method.
-                    PrestaShopLogger::addLog('Voucherly: unable to read the credit of customer ' . $customerId . ': ' . $ex->getMessage(), 2, $ex->getCode(), 'Customer', (int) $this->context->customer->id, true);
-                }
-            }
-        }
-
-        return $this->customerWallet['amount'];
-    }
-
-    public function getWalletNote(): ?string
-    {
-        $amount = $this->getCustomerWalletAmount();
-        if (null === $amount) {
+        $wallet = $this->getCartCheckout($cart)['wallet'] ?? null;
+        // A company that hides its prices hides the balance too.
+        if (null === $wallet || null === $wallet['totalAmount']) {
             return null;
         }
 
+        $amount = (int) $wallet['totalAmount'];
         // Credit topped up with meal vouchers pays only food products: the note carries the same tag as the balance in Voucherly's own component.
-        $voucherAmount = min((int) ($this->customerWallet['voucher'] ?? 0), $amount);
+        $voucherAmount = min((int) $wallet['totalVoucherAmount'], $amount);
         if (0 < $voucherAmount && $voucherAmount === $amount) {
             return sprintf($this->plain($this->module->l('%s available in meal vouchers, food only', 'voucherlycheckout')), $this->formatAmount($amount));
         }
@@ -220,40 +201,103 @@ class VoucherlyCheckout
         return sprintf($this->plain($this->module->l('%s available', 'voucherlycheckout')), $this->formatAmount($amount));
     }
 
-    // The prepaid quota needs the customer's company on the Payment, which only the shop knows, through the actionVoucherlyPaymentCompany hook.
-    public function hasPrepaidBalance(Cart $cart): bool
-    {
-        $balance = $this->getCustomerPrepaidBalance($cart);
-        if (null === $balance || !$balance->paymentGatewayIsActive || null === $balance->policy || !$balance->policy->isActive) {
-            return false;
-        }
-
-        // A policy without an amount has no daily cap.
-        return null === $balance->policy->amount || 0 < (int) $balance->availableAmount;
-    }
-
+    // The daily allowance left; a policy without a daily cap, or a company that hides its prices, has no amount to show.
     public function getPrepaidNote(Cart $cart): ?string
     {
-        $balance = $this->getCustomerPrepaidBalance($cart);
-        if (null === $balance || !$this->hasPrepaidBalance($cart) || null === $balance->policy->amount) {
+        $amount = $this->getCartCheckout($cart)['prepaid']['availableAmount'] ?? null;
+        if (null === $amount) {
             return null;
         }
 
-        return sprintf($this->plain($this->module->l('%s available', 'voucherlycheckout')), $this->formatAmount((int) $balance->availableAmount));
-    }
-
-    // Read by the meal-voucher row: once a partial payment has used up the food amount, meal vouchers cannot pay the rest.
-    public function hasRemainingVoucherAmount(Cart $cart): bool
-    {
-        $payment = $this->getPaidSessionPayment($cart);
-
-        return null === $payment || 0 < min($payment->finalAmount - $payment->paidAmount, $payment->foodAmount - $payment->paidVoucherAmount);
+        return sprintf($this->plain($this->module->l('%s available', 'voucherlycheckout')), $this->formatAmount((int) $amount));
     }
 
     // Once part of the cart's Payment is paid, only Voucherly can take the rest: another payment module would charge the whole order again.
     public function hasPartialPayment(Cart $cart): bool
     {
         return null !== $this->getPaidSessionPayment($cart);
+    }
+
+    /**
+     * What Voucherly offers to pay the cart, read once per request: the row ids, and the customer's credit and prepaid quota for their notes.
+     * PrestaShop keeps no server session to hold it longer, and the payment step is drawn again only when the page loads or the cart changes.
+     * Until part of the cart's Payment is paid the cart decides, since that Payment may still carry an older cart; afterwards the Payment's lines are locked, so its own checkout is exact.
+     *
+     * @return array{rows: string[], wallet: ?array, prepaid: ?array}|null null without products or when Voucherly does not answer
+     */
+    private function getCartCheckout(Cart $cart): ?array
+    {
+        if (null !== $this->cartCheckout && $this->cartCheckout['cartId'] === (int) $cart->id) {
+            return $this->cartCheckout['checkout'];
+        }
+
+        $this->cartCheckout = ['cartId' => (int) $cart->id, 'checkout' => null];
+        if (!Validate::isLoadedObject($cart) || 0 === (int) $cart->nbProducts()) {
+            return null;
+        }
+
+        try {
+            $payment = $this->getPaidSessionPayment($cart);
+            $client = $this->module->getCheckoutClient();
+            $checkout = null === $payment ? $client->payments->checkout($this->getCartCheckoutRequest($cart)) : $client->payments->retrieveCheckout($payment->id);
+        } catch (Exception $ex) {
+            PrestaShopLogger::addLog('Voucherly: unable to read the checkout of the cart: ' . $ex->getMessage(), 2, $ex->getCode(), 'Cart', (int) $cart->id, true);
+
+            return null;
+        }
+
+        VoucherlyInvoiceFields::rememberAvailability($checkout->invoice);
+        $data = [
+            'rows' => array_keys(self::buildComponentRows($this->module, (string) json_encode(Voucherly::formatPaymentGateways($checkout->paymentGateways ?? [])))),
+            'wallet' => null,
+            'prepaid' => null,
+        ];
+        foreach ($checkout->paymentGateways ?? [] as $gateway) {
+            if (self::WALLET_GATEWAY_ID === $gateway->id && null !== $gateway->wallet) {
+                $data['wallet'] = ['totalAmount' => $gateway->wallet->totalAmount, 'totalVoucherAmount' => $gateway->wallet->totalVoucherAmount];
+            } elseif (self::PREPAID_GATEWAY_ID === $gateway->id && null !== $gateway->prepaid) {
+                $data['prepaid'] = ['availableAmount' => $gateway->prepaid->availableAmount];
+            }
+        }
+
+        return $this->cartCheckout['checkout'] = $data;
+    }
+
+    // The body of the cart's Payment without what Voucherly ignores here, and with the configuration of the rows and the day the prepaid quota is counted on, in the shop's timezone.
+    private function getCartCheckoutRequest(Cart $cart): CreatePaymentRequest
+    {
+        $request = new CreatePaymentRequest();
+
+        $store = $this->getPaymentStore($cart);
+        if ($store instanceof CreatePaymentRequestStore) {
+            $request->store = $store;
+        } elseif (null !== $store) {
+            $request->storeId = $store;
+        }
+
+        $company = $this->getPaymentCompany($cart);
+        if ($company instanceof CreatePaymentRequestCompany) {
+            $request->company = $company;
+        } elseif (null !== $company) {
+            $request->companyId = $company;
+        }
+
+        // Only a logged-in customer has a credit to show: a guest's Payment carries no customer the shop keeps.
+        $customerId = $this->getLoggedVoucherlyCustomerId();
+        if ('' !== $customerId) {
+            $request->customerId = $customerId;
+        }
+
+        $configurationId = $this->getGatewaySelection($cart)['configurationId'];
+        if (null !== $configurationId) {
+            $request->paymentGatewayConfigurationId = $configurationId;
+        }
+
+        $request->referenceDate = new DateTimeImmutable('now');
+        $request->lines = $this->getPaymentLines($cart);
+        $request->discounts = $this->getPaymentDiscounts($cart);
+
+        return $request;
     }
 
     /**
@@ -317,10 +361,10 @@ class VoucherlyCheckout
         $selection = VoucherlyStoreGateways::get($storeKey);
         if (null === $selection) {
             try {
-                $list = $this->module->fetchPaymentGatewayList($storeQuery);
+                $catalog = $this->module->fetchCatalog($store);
                 $selection = [
-                    'configurationId' => Voucherly::getPaymentGatewayConfigurationId($list),
-                    'gateways' => (string) json_encode(Voucherly::formatPaymentGateways($list->items ?? [])),
+                    'configurationId' => Voucherly::getPaymentGatewayConfigurationId($catalog),
+                    'gateways' => (string) json_encode(Voucherly::formatPaymentGateways($catalog->paymentGateways ?? [])),
                 ];
                 // The configuration a store resolves to can change on the dashboard, so its list is read again often.
                 VoucherlyStoreGateways::save($storeKey, $selection['configurationId'], $selection['gateways'], 900);
@@ -336,7 +380,7 @@ class VoucherlyCheckout
     }
 
     /**
-     * The parameters of GET /v1/payment_gateways that find the store the Payment is created with, or null when there is no store or the API cannot look it up.
+     * The references that find the store the Payment is created with, or null when there is no store or the API cannot look it up.
      *
      * @param CreatePaymentRequestStore|string|null $store
      *
@@ -794,26 +838,6 @@ class VoucherlyCheckout
         }
 
         return PaymentStatus::REQUESTED === $payment->status ? $payment : null;
-    }
-
-    private function getCustomerPrepaidBalance(Cart $cart): ?CustomerPrepaidBalance
-    {
-        if (null === $this->customerPrepaidBalance) {
-            $this->customerPrepaidBalance = ['balance' => null];
-            $customerId = $this->getLoggedVoucherlyCustomerId();
-
-            if ('' !== $customerId && null !== $this->getPaymentCompany($cart)) {
-                try {
-                    $params = new RetrieveCustomerPrepaidBalanceParams(new DateTimeImmutable('now'));
-                    $this->customerPrepaidBalance['balance'] = $this->module->getVoucherlyClient()->customers->retrievePrepaidBalance($customerId, $params);
-                } catch (Exception $ex) {
-                    // Without the balance the prepaid row is left out, and the customer can still pay with any other method.
-                    PrestaShopLogger::addLog('Voucherly: unable to read the prepaid balance of customer ' . $customerId . ': ' . $ex->getMessage(), 2, $ex->getCode(), 'Customer', (int) $this->context->customer->id, true);
-                }
-            }
-        }
-
-        return $this->customerPrepaidBalance['balance'];
     }
 
     private function getLoggedVoucherlyCustomerId(): string

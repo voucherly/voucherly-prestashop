@@ -27,7 +27,7 @@ use VoucherlyApi\Enum\InvoiceAvailability;
 use VoucherlyApi\Enum\InvoiceMissingData;
 use VoucherlyApi\Exception\ApiException;
 use VoucherlyApi\Model\Payment;
-use VoucherlyApi\Model\PaymentGatewayList;
+use VoucherlyApi\Model\PaymentGatewayListInvoice;
 
 /**
  * The invoice request and the invoice data, collected in the customer's address form and sent to Voucherly with the cart's invoice address; without a request Voucherly issues the receipt.
@@ -110,10 +110,10 @@ class VoucherlyInvoiceFields
         return null !== $kept ? $kept['availability'] : InvoiceAvailability::UNAVAILABLE;
     }
 
-    public static function rememberAvailability(PaymentGatewayList $list)
+    public static function rememberAvailability(?PaymentGatewayListInvoice $invoice)
     {
-        if (null !== $list->invoice && null !== $list->invoice->availability) {
-            self::keepAvailability(self::getEnvironment(), $list->invoice->availability);
+        if (null !== $invoice && null !== $invoice->availability) {
+            self::keepAvailability(self::getEnvironment(), $invoice->availability);
         }
     }
 

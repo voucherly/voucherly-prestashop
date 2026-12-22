@@ -39,6 +39,9 @@ class Voucherly extends PaymentModule
     /** @var VoucherlyApi\VoucherlyClient|null */
     private $voucherlyClient;
 
+    /** @var VoucherlyApi\VoucherlyClient|null */
+    private $checkoutClient;
+
     /** @var VoucherlyCheckout|null */
     private $checkout;
 
@@ -91,8 +94,9 @@ class Voucherly extends PaymentModule
         return (string) Configuration::get(Configuration::get('VOUCHERLY_SANDBOX') ? 'VOUCHERLY_SAND_KEY' : 'VOUCHERLY_LIVE_KEY');
     }
 
-    private function createVoucherlyClient(string $apiKey): VoucherlyApi\VoucherlyClient
+    private function createVoucherlyClient(string $apiKey, array $timeouts = []): VoucherlyApi\VoucherlyClient
     {
+        /** @var array<string, mixed> $options */
         $options = [
             'apiKey' => $apiKey,
             'os' => 'PrestaShop',
@@ -106,7 +110,22 @@ class Voucherly extends PaymentModule
         // Lets a development environment point the module at a local Voucherly API, with baseUrl and transport.
         Hook::exec('actionVoucherlyClientOptions', ['options' => &$options]);
 
+        // The timeouts apply to the default transport only: VoucherlyClient refuses them next to a transport of its own.
+        if (!isset($options['transport'])) {
+            $options = array_merge($options, $timeouts);
+        }
+
         return new VoucherlyApi\VoucherlyClient($options);
+    }
+
+    // The checkout of the cart is read while PrestaShop draws the payment step, so a slow answer must not hold the page: without it every row is shown.
+    public function getCheckoutClient(): VoucherlyApi\VoucherlyClient
+    {
+        if (null === $this->checkoutClient) {
+            $this->checkoutClient = $this->createVoucherlyClient($this->getApiKey(), ['connectTimeout' => 3, 'timeout' => 5]);
+        }
+
+        return $this->checkoutClient;
     }
 
     /**
@@ -682,7 +701,7 @@ class Voucherly extends PaymentModule
         }
 
         try {
-            $this->createVoucherlyClient($apiKey)->paymentGateways->list();
+            $this->createVoucherlyClient($apiKey)->payments->checkout(new VoucherlyApi\Request\CreatePaymentRequest());
         } catch (VoucherlyApi\Exception\ApiException $ex) {
             return 401 !== $ex->getStatusCode();
         } catch (Exception $ex) {
@@ -695,9 +714,9 @@ class Voucherly extends PaymentModule
     public function getAndUpdatePaymentGateways()
     {
         try {
-            $list = $this->fetchPaymentGatewayList([]);
-            $gateways = self::formatPaymentGateways($list->items ?? []);
-            $configurationId = (string) self::getPaymentGatewayConfigurationId($list);
+            $catalog = $this->fetchCatalog(null);
+            $gateways = self::formatPaymentGateways($catalog->paymentGateways ?? []);
+            $configurationId = (string) self::getPaymentGatewayConfigurationId($catalog);
         } catch (Exception $ex) {
             // Without a working API key the icons of a previous account must not stay on the checkout.
             $gateways = [];
@@ -717,8 +736,8 @@ class Voucherly extends PaymentModule
         Configuration::updateValue('VOUCHERLY_GATEWAYS_DATE', time());
 
         try {
-            $list = $this->fetchPaymentGatewayList([]);
-            $this->saveDefaultPaymentGateways(self::formatPaymentGateways($list->items ?? []), (string) self::getPaymentGatewayConfigurationId($list));
+            $catalog = $this->fetchCatalog(null);
+            $this->saveDefaultPaymentGateways(self::formatPaymentGateways($catalog->paymentGateways ?? []), (string) self::getPaymentGatewayConfigurationId($catalog));
         } catch (Exception $ex) {
             PrestaShopLogger::addLog('Voucherly: unable to update the payment gateways: ' . $ex->getMessage(), 2, $ex->getCode(), null, null, true);
         }
@@ -734,23 +753,27 @@ class Voucherly extends PaymentModule
     }
 
     /**
-     * @param array<string, string> $storeQuery the parameters that find the store, such as storeId
+     * The checkout without lines: every method of the configuration the store resolves to, with no limit by amount, and the credit and prepaid quota without their figures.
+     * The payment step draws its rows from it and keeps those the checkout of the cart offers.
+     *
+     * @param VoucherlyApi\Request\CreatePaymentRequestStore|string|null $store
      */
-    public function fetchPaymentGatewayList(array $storeQuery): VoucherlyApi\Model\PaymentGatewayList
+    public function fetchCatalog($store): VoucherlyApi\Model\PaymentCheckout
     {
-        $params = new VoucherlyApi\Request\ListPaymentGatewayParams();
-        $params->include = [VoucherlyApi\Enum\PaymentGatewayInclude::METHODS];
-        foreach ($storeQuery as $name => $value) {
-            $params->{$name} = $value;
+        $request = new VoucherlyApi\Request\CreatePaymentRequest();
+        if ($store instanceof VoucherlyApi\Request\CreatePaymentRequestStore) {
+            $request->store = $store;
+        } elseif (null !== $store) {
+            $request->storeId = $store;
         }
 
-        $list = $this->getVoucherlyClient()->paymentGateways->list($params);
-        VoucherlyInvoiceFields::rememberAvailability($list);
+        $catalog = $this->getVoucherlyClient()->payments->checkout($request);
+        VoucherlyInvoiceFields::rememberAvailability($catalog->invoice);
 
-        return $list;
+        return $catalog;
     }
 
-    // Whether Voucherly offers the invoice at checkout comes with the payment gateways; a failed read keeps the last answer.
+    // Whether Voucherly offers the invoice at checkout comes with the checkout of an empty body; a failed read keeps the last answer.
     public function refreshInvoiceAvailability()
     {
         if ('' === $this->getApiKey()) {
@@ -758,28 +781,29 @@ class Voucherly extends PaymentModule
         }
 
         try {
-            $this->fetchPaymentGatewayList([]);
+            $this->fetchCatalog(null);
         } catch (Exception $ex) {
             PrestaShopLogger::addLog('Voucherly: unable to read whether the invoice is offered: ' . $ex->getMessage(), 2, $ex->getCode(), null, null, true);
         }
     }
 
-    public static function getPaymentGatewayConfigurationId(VoucherlyApi\Model\PaymentGatewayList $list): ?string
+    public static function getPaymentGatewayConfigurationId(VoucherlyApi\Model\PaymentCheckout $checkout): ?string
     {
-        $configurationId = $list->paymentGatewayConfigurationId ?? '';
+        $configurationId = $checkout->paymentGatewayConfigurationId ?? '';
 
         return '' === $configurationId ? null : $configurationId;
     }
 
     /**
-     * @param VoucherlyApi\Model\PaymentGateway[] $paymentGateways
+     * @param VoucherlyApi\Model\CheckoutPaymentGateway[] $paymentGateways
      */
     public static function formatPaymentGateways(array $paymentGateways): array
     {
         $gateways = [];
 
         foreach ($paymentGateways as $gateway) {
-            if ($gateway->isActive && !$gateway->merchantConfiguration->isFallback) {
+            // The fallback account is offered only by the component, after a system error.
+            if (($gateway->isActive ?? true) && !($gateway->merchantConfiguration->isFallback ?? false)) {
                 $formattedGateway = [];
                 $formattedGateway['id'] = $gateway->id;
                 $formattedGateway['name'] = $gateway->name;
@@ -789,7 +813,7 @@ class Voucherly extends PaymentModule
                 $formattedGateway['checkoutName'] = $gateway->checkoutName ?? null;
                 $formattedGateway['checkoutImages'] = isset($gateway->checkoutImages) ? array_values(array_filter($gateway->checkoutImages, 'is_string')) : null;
                 // The modalities the merchant switched on.
-                $formattedGateway['methods'] = array_map(static function (VoucherlyApi\Model\PaymentGatewayMethod $method) {
+                $formattedGateway['methods'] = array_map(static function ($method) {
                     return [
                         'code' => (string) ($method->code ?? ''),
                         'name' => (string) ($method->name ?? ''),
