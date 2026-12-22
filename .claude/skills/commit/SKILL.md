@@ -11,15 +11,17 @@ effort: high
 
 Analyze all pending git changes and commit them with clear, direct English messages. Split into multiple commits when changes are logically independent.
 
+The session can start in `plugin/`, the folder that holds both plugin repositories and is not a repository itself. So every git command of this skill runs on the repository that holds it, `${CLAUDE_SKILL_DIR}/../../..`: use `git -C <that path>` for `add` and `commit` too, with paths relative to it.
+
 ## Current git state
 
-- Current branch: !`git branch --show-current`
-- Default branch: !`git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo "UNKNOWN - run: git remote set-head origin --auto"`
-- Status: !`git status --short`
-- Staged diff: !`git diff --cached --stat`
-- Unstaged diff: !`git diff --stat`
-- Untracked files: !`git ls-files --others --exclude-standard`
-- Recent commits (for style reference): !`git log --oneline -10`
+- Current branch: !`git -C "${CLAUDE_SKILL_DIR}/../../.." branch --show-current`
+- Default branch: !`git -C "${CLAUDE_SKILL_DIR}/../../.." symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo "UNKNOWN - run: git -C <repo> remote set-head origin --auto"`
+- Status: !`git -C "${CLAUDE_SKILL_DIR}/../../.." status --short`
+- Staged diff: !`git -C "${CLAUDE_SKILL_DIR}/../../.." diff --cached --stat`
+- Unstaged diff: !`git -C "${CLAUDE_SKILL_DIR}/../../.." diff --stat`
+- Untracked files: !`git -C "${CLAUDE_SKILL_DIR}/../../.." ls-files --others --exclude-standard`
+- Recent commits (for style reference): !`git -C "${CLAUDE_SKILL_DIR}/../../.." log --oneline -10`
 
 ## Instructions
 
