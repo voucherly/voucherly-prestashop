@@ -1285,7 +1285,7 @@ class Voucherly extends PaymentModule
 
         try {
             $params = new VoucherlyApi\Request\RetrievePaymentParams();
-            $params->include = [VoucherlyApi\Enum\PaymentInclude::LINES];
+            $params->include = [VoucherlyApi\Enum\PaymentInclude::LINES, VoucherlyApi\Enum\PaymentInclude::DISCOUNTS];
             $payment = $this->getVoucherlyClient()->payments->retrieve($paymentId, $params);
             if (VoucherlyApi\Enum\PaymentStatus::CONFIRMED === $payment->status) {
                 return;
@@ -1345,10 +1345,15 @@ class Voucherly extends PaymentModule
                 $names[$lineId] = (string) $detail['product_name'];
                 $lineIdsByProduct[(string) $detail['product_id']][] = $lineId;
             }
+
+            if (0 < (float) $order->total_wrapping_tax_incl) {
+                $quantities[VoucherlyCheckout::GIFT_WRAPPING_LINE_ID] = 1;
+            }
         }
 
         $lines = [];
         $changed = false;
+        $goodsAmount = 0;
         foreach ($payment->lines ?? [] as $paymentLine) {
             if (VoucherlyApi\Enum\LineType::PREAUTHORIZATION_MARGIN === $paymentLine->lineType) {
                 continue;
@@ -1373,6 +1378,9 @@ class Voucherly extends PaymentModule
                 unset($quantities[$lineId]);
             }
             $changed = $changed || $quantity !== $paymentLine->quantity;
+            if (0 !== strpos($key, 'shipping_')) {
+                $goodsAmount += self::getDeliveredLineAmount($paymentLine, $quantity);
+            }
 
             $line = new VoucherlyApi\Request\ConfirmPaymentRequestLine();
             $line->quantity = $quantity;
@@ -1392,6 +1400,9 @@ class Voucherly extends PaymentModule
             $lines[] = $line;
         }
 
+        // A Payment created before the wrapping line had an externalId keeps it whole, as before.
+        unset($quantities[VoucherlyCheckout::GIFT_WRAPPING_LINE_ID]);
+
         $added = [];
         foreach ($quantities as $lineId => $quantity) {
             if (0 < $quantity) {
@@ -1402,16 +1413,144 @@ class Voucherly extends PaymentModule
             throw new Exception(sprintf($this->l('the order has products the Voucherly payment does not have (%s)'), implode(', ', $added)));
         }
 
+        $discounts = $this->getDeliveredDiscounts($orders, $payment, $goodsAmount);
+        foreach ($discounts as $discount) {
+            $changed = $changed || $discount->amount !== $this->getPaymentDiscountAmount($payment, (string) $discount->promotion->externalId);
+        }
+
         if (!$changed) {
             return null;
         }
 
         $request = new VoucherlyApi\Request\ConfirmPaymentRequest();
         $request->lines = $lines;
+        if ([] !== $discounts) {
+            $request->discounts = $discounts;
+        }
         // Meal vouchers are captured at payment, so a lower confirmation gives back the excess.
         $request->refundMode = VoucherlyApi\Enum\RefundMode::GATEWAY_OR_CREDIT;
 
         return $request;
+    }
+
+    // As Voucherly prices a line confirmed at a lower quantity: a discount on the whole line follows the quantity, rounded half away from zero.
+    private static function getDeliveredLineAmount(VoucherlyApi\Model\PaymentLine $line, int $quantity): int
+    {
+        $ordered = (int) $line->quantity;
+        if ($quantity === $ordered) {
+            return (int) $line->finalAmount;
+        }
+
+        $lineDiscount = 0 < $ordered ? (int) round((int) $line->discountAmount * $quantity / $ordered) : 0;
+
+        return ((int) $line->unitAmount - (int) $line->unitDiscountAmount) * $quantity - $lineDiscount;
+    }
+
+    /**
+     * @param array<string, float> $weights
+     *
+     * @return array<string, int>
+     */
+    private static function shareInCents(array $weights, int $total): array
+    {
+        $weightsTotal = array_sum($weights);
+
+        return VoucherlyCheckout::splitInCents(array_map(static function (float $weight) use ($total, $weightsTotal): float {
+            return 0.0 < $weightsTotal ? $weight / $weightsTotal * $total : 0.0;
+        }, $weights), 0.0 < $weightsTotal ? $total : 0);
+    }
+
+    private function getPaymentDiscountAmount(VoucherlyApi\Model\Payment $payment, string $externalId): ?int
+    {
+        foreach ($payment->discounts ?? [] as $discount) {
+            if (null !== $discount->externalId1 && 0 === strcasecmp($discount->externalId1, $externalId)) {
+                return (int) $discount->amount;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Every cart rule the Payment was created with comes back with what PrestaShop takes off the orders as they are now, 0 when it no longer applies, because Voucherly cannot price a rule of the shop again.
+     * As at creation, what the rules take off is the goods of the Payment less the orders' total, so the confirmation charges what the orders say; the shipping stays out, because the Payment keeps its shipping line whole.
+     * PrestaShop keeps only the orders' total discount up to date, not the value of each rule: a rule added in the back office takes its value, written when it was added, and the rest is shared among the rules of the Payment in proportion to their amount at creation.
+     *
+     * @param Order[] $orders
+     *
+     * @return VoucherlyApi\Request\ConfirmPaymentRequestDiscount[]
+     */
+    private function getDeliveredDiscounts(array $orders, VoucherlyApi\Model\Payment $payment, int $goodsAmount): array
+    {
+        $weights = [];
+        $addedAmounts = [];
+        $promotions = [];
+        foreach ($payment->discounts ?? [] as $discount) {
+            // A Payment created before the rules had an externalId1 keeps its discounts whole, and its rules must not come back as new discounts.
+            if (null === $discount->externalId1) {
+                return [];
+            }
+            if (0 === strpos($discount->externalId1, 'cart_rule_')) {
+                $weights[$discount->externalId1] = 0.0;
+            }
+        }
+
+        $ordersAmount = 0;
+        foreach ($orders as $order) {
+            $ordersAmount += (int) round(((float) $order->total_paid_tax_incl - (float) $order->total_shipping_tax_incl) * 100);
+            foreach ($order->getCartRules() as $rule) {
+                $externalId = VoucherlyCheckout::getCartRuleExternalId((int) $rule['id_cart_rule']);
+                $creationAmount = $this->getPaymentDiscountAmount($payment, $externalId);
+                // A discount added by an earlier confirmation is on the Payment with amount 0.
+                if (0 < (int) $creationAmount) {
+                    $weights[$externalId] = (float) $creationAmount;
+                } else {
+                    $addedAmounts[$externalId] = ($addedAmounts[$externalId] ?? 0) + (int) round((float) $rule['value'] * 100);
+                    $cartRule = new CartRule((int) $rule['id_cart_rule'], (int) $order->id_lang);
+                    $promotions[$externalId] = VoucherlyCheckout::getCartRulePromotion((int) $rule['id_cart_rule'], (string) $rule['name'], (string) $cartRule->description, (string) $cartRule->code);
+                }
+            }
+        }
+
+        if ([] === $weights && [] === $addedAmounts) {
+            return [];
+        }
+
+        // A cent PrestaShop rounds otherwise than Voucherly may be left, and a negative difference cannot be a discount.
+        $weightsTotal = array_sum($weights);
+        $addedTotal = array_sum($addedAmounts);
+        $discountsAmount = 0.0 < $weightsTotal || 0 < $addedTotal ? max($goodsAmount - $ordersAmount, 0) : 0;
+
+        if (0 < $addedTotal && ($addedTotal >= $discountsAmount || 0.0 >= $weightsTotal)) {
+            $addedShares = self::shareInCents(array_map('floatval', $addedAmounts), $discountsAmount);
+            $shares = array_merge(array_map(static function (): int {
+                return 0;
+            }, $weights), $addedShares);
+        } else {
+            $shares = array_merge(self::shareInCents($weights, $discountsAmount - $addedTotal), $addedAmounts);
+        }
+
+        $discounts = [];
+        foreach ($shares as $externalId => $amount) {
+            if (isset($promotions[$externalId]) && 0 === $amount) {
+                continue;
+            }
+
+            // Voucherly ignores name and code of a discount the Payment already has.
+            if (isset($promotions[$externalId])) {
+                $promotion = $promotions[$externalId];
+            } else {
+                $promotion = new VoucherlyApi\Request\PaymentDiscountPromotion();
+                $promotion->externalId = (string) $externalId;
+            }
+
+            $discount = new VoucherlyApi\Request\ConfirmPaymentRequestDiscount();
+            $discount->amount = $amount;
+            $discount->promotion = $promotion;
+            $discounts[] = $discount;
+        }
+
+        return $discounts;
     }
 
     // Refund, not void: void takes only a Requested Payment, while refund releases the uncaptured authorizations of a Paid one and gives back what is already captured, such as meal vouchers.

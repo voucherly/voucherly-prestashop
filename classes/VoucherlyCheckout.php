@@ -36,6 +36,7 @@ use VoucherlyApi\Request\CreatePaymentRequestCompany;
 use VoucherlyApi\Request\CreatePaymentRequestCustomer;
 use VoucherlyApi\Request\CreatePaymentRequestStore;
 use VoucherlyApi\Request\PaymentCheckoutRequest;
+use VoucherlyApi\Request\PaymentDiscountPromotion;
 use VoucherlyApi\Request\PaymentDiscountRequest;
 use VoucherlyApi\Request\PaymentLineRequest;
 use VoucherlyApi\Request\PaymentLineRequestProduct;
@@ -52,6 +53,8 @@ class VoucherlyCheckout
     public const WALLET_GATEWAY_ID = 'WALLET';
 
     public const PREPAID_GATEWAY_ID = 'PREPAID';
+
+    public const GIFT_WRAPPING_LINE_ID = 'gift_wrapping';
 
     /** @var Voucherly */
     private $module;
@@ -295,8 +298,7 @@ class VoucherlyCheckout
         }
 
         $request->referenceDate = new DateTimeImmutable('now');
-        $request->lines = $this->getPaymentLines($cart);
-        $request->discounts = $this->getPaymentDiscounts($cart);
+        [$request->lines, $request->discounts] = $this->getPaymentLinesAndDiscounts($cart);
 
         return $request;
     }
@@ -668,8 +670,7 @@ class VoucherlyCheckout
             'cartId' => (string) $cart->id,
         ];
 
-        $request->lines = $this->getPaymentLines($cart);
-        $request->discounts = $this->getPaymentDiscounts($cart);
+        [$request->lines, $request->discounts] = $this->getPaymentLinesAndDiscounts($cart);
 
         return $request;
     }
@@ -898,21 +899,31 @@ class VoucherlyCheckout
     private function getCartPaymentUpdate(Cart $cart): UpdatePaymentRequest
     {
         $update = new UpdatePaymentRequest();
-        $update->lines = $this->getPaymentLines($cart);
-        $update->discounts = $this->getPaymentDiscounts($cart);
+        [$update->lines, $update->discounts] = $this->getPaymentLinesAndDiscounts($cart);
 
         return $update;
     }
 
     /**
-     * @return PaymentLineRequest[]
+     * @return array{0: PaymentLineRequest[], 1: PaymentDiscountRequest[]}
      */
-    private function getPaymentLines(Cart $cart): array
+    private function getPaymentLinesAndDiscounts(Cart $cart): array
     {
         $lines = [];
+        $productLines = [];
 
         // Refreshed: PrestaShop keeps one product cache per cart, and the stock checks fill it with products that have no prices.
-        foreach ($cart->getProducts(true) as $product) {
+        $products = $cart->getProducts(true);
+
+        // PrestaShop rounds each unit, each line or only the order total (PS_ROUND_TYPE), so each line carries its total_wt, and with rounding on the total the cents go where the largest fractions are.
+        $lineAmounts = self::splitInCents(
+            array_map(static function (array $product): float {
+                return (float) $product['total_wt'] * 100;
+            }, $products),
+            (int) round(array_sum(array_column($products, 'total_wt')) * 100)
+        );
+
+        foreach ($products as $key => $product) {
             $lineProduct = new PaymentLineRequestProduct();
             $lineProduct->externalId = (string) $product['id_product'];
             $lineProduct->name = (string) $product['name'];
@@ -922,14 +933,11 @@ class VoucherlyCheckout
 
             $line = new PaymentLineRequest();
             $line->externalId = self::getLineExternalId((int) $product['id_product'], (int) $product['id_product_attribute'], (int) ($product['id_customization'] ?? 0));
-            $line->unitAmount = (int) round($product['price_without_reduction'] * 100);
-            if ($product['price_wt']) {
-                $unitDiscountedAmount = (int) round($product['price_wt'] * 100);
-                // Voucherly refuses a negative discount, so a price above the catalogue one is charged as it is.
-                $line->unitAmount = max($line->unitAmount, $unitDiscountedAmount);
-                $line->unitDiscountAmount = $line->unitAmount - $unitDiscountedAmount;
-            }
             $line->quantity = (int) $product['cart_quantity'];
+            // The discount is on the whole line, so a line total the quantity does not divide is charged to the cent; Voucherly prorates it when a confirmation lowers the quantity.
+            // Voucherly refuses a negative discount, so a price above the catalogue one is charged as it is.
+            $line->unitAmount = max((int) round($product['price_without_reduction'] * 100), (int) ceil($lineAmounts[$key] / max($line->quantity, 1)));
+            $line->discountAmount = $line->unitAmount * $line->quantity - $lineAmounts[$key];
 
             $lineProduct->lineType = $this->isFoodProduct((int) $product['id_product']) ? LineType::FOOD : LineType::NON_FOOD;
 
@@ -939,6 +947,7 @@ class VoucherlyCheckout
             Hook::exec('actionVoucherlyPaymentLine', ['line' => $line, 'product' => $product, 'cart' => $cart]);
 
             $lines[] = $line;
+            $productLines[] = $line;
         }
 
         $shippingAmount = $cart->getTotalShippingCost();
@@ -962,13 +971,125 @@ class VoucherlyCheckout
             $lines[] = $shipping;
         }
 
-        return $lines;
+        $wrappingAmount = (float) $cart->getOrderTotal(true, Cart::ONLY_WRAPPING);
+        if ($wrappingAmount > 0) {
+            $wrappingNetAmount = (float) $cart->getOrderTotal(false, Cart::ONLY_WRAPPING);
+
+            $wrappingProduct = new PaymentLineRequestProduct();
+            $wrappingProduct->name = $this->context->getTranslator()->trans('Gift wrapping', [], 'Shop.Theme.Checkout');
+            $wrappingProduct->lineType = LineType::ADDITIONAL_CHARGE;
+            $wrappingProduct->taxRate = $this->calculateTaxRate($wrappingAmount - $wrappingNetAmount, $wrappingNetAmount);
+
+            $wrapping = new PaymentLineRequest();
+            $wrapping->externalId = self::GIFT_WRAPPING_LINE_ID;
+            $wrapping->unitAmount = (int) round($wrappingAmount * 100);
+            $wrapping->quantity = 1;
+            $wrapping->product = $wrappingProduct;
+
+            $lines[] = $wrapping;
+        }
+
+        // validateOrder puts the order in error when the amount paid differs from this total by a cent.
+        $total = (int) round($cart->getOrderTotal(true, Cart::BOTH) * 100);
+        $linesAmount = 0;
+        foreach ($lines as $line) {
+            $linesAmount += $line->unitAmount * $line->quantity - ($line->discountAmount ?? 0);
+        }
+
+        // The cart rules take what PrestaShop takes off, which their value_real does not always add up to, shared in proportion to it.
+        $rules = array_values(array_filter($cart->getCartRules(), static function (array $rule): bool {
+            return $rule['value_real'] > 0;
+        }));
+        $discountsAmount = empty($rules) ? 0 : max($linesAmount - $total, 0);
+        $rulesValue = (float) array_sum(array_column($rules, 'value_real'));
+        $shares = self::splitInCents(array_map(static function (array $rule) use ($discountsAmount, $rulesValue): float {
+            return $rule['value_real'] / $rulesValue * $discountsAmount;
+        }, $rules), $discountsAmount);
+
+        $discounts = [];
+        foreach ($rules as $key => $rule) {
+            if ($shares[$key] > 0) {
+                $discount = new PaymentDiscountRequest();
+                $discount->amount = $shares[$key];
+                $discount->promotion = self::getCartRulePromotion((int) $rule['id_cart_rule'], (string) $rule['name'], (string) ($rule['description'] ?? ''), (string) ($rule['code'] ?? ''));
+
+                $discounts[] = $discount;
+            }
+        }
+
+        // What the cart rules cannot take goes on the last products, as the Mollie module does.
+        $residual = $linesAmount - $discountsAmount - $total;
+        for ($i = count($productLines) - 1; $i >= 0 && 0 !== $residual; --$i) {
+            $line = $productLines[$i];
+            $taken = min($residual, $line->unitAmount * $line->quantity - $line->discountAmount);
+            $line->discountAmount += $taken;
+            if ($line->discountAmount < 0) {
+                $raise = (int) ceil(-$line->discountAmount / max($line->quantity, 1));
+                $line->unitAmount += $raise;
+                $line->discountAmount += $raise * $line->quantity;
+            }
+            $residual -= $taken;
+        }
+
+        return [$lines, $discounts];
+    }
+
+    /**
+     * @param array<int|string, float> $amounts
+     *
+     * @return array<int|string, int>
+     */
+    public static function splitInCents(array $amounts, int $total): array
+    {
+        // Largest remainder: each amount is cut to the cent and the cents left go to the largest fractions, so the parts add up to the total.
+        $cents = [];
+        $fractions = [];
+        foreach ($amounts as $key => $amount) {
+            // Rounded first, so that the 802.99999 of 8.03 * 100 stays 803.
+            $exact = round($amount, 4);
+            $cents[$key] = (int) floor($exact);
+            $fractions[$key] = $exact - $cents[$key];
+        }
+
+        arsort($fractions);
+        $left = $total - array_sum($cents);
+        foreach (array_keys($fractions) as $key) {
+            if ($left <= 0) {
+                break;
+            }
+            ++$cents[$key];
+            --$left;
+        }
+
+        return $cents;
     }
 
     // The order keeps product, combination and customization of each line, so the confirmation finds the Payment line of an order line without storing anything.
     public static function getLineExternalId(int $productId, int $productAttributeId, int $customizationId): string
     {
         return $productId . '-' . $productAttributeId . '-' . $customizationId;
+    }
+
+    public static function getCartRuleExternalId(int $cartRuleId): string
+    {
+        return 'cart_rule_' . $cartRuleId;
+    }
+
+    // Creation and confirmation describe a cart rule alike, so one added in the back office shows on the Payment as one of the checkout.
+    public static function getCartRulePromotion(int $cartRuleId, string $name, string $description, string $code): PaymentDiscountPromotion
+    {
+        $promotion = new PaymentDiscountPromotion();
+        $promotion->externalId = self::getCartRuleExternalId($cartRuleId);
+        $promotion->name = Tools::substr($name, 0, 100);
+        if ('' !== trim($description)) {
+            $promotion->description = Tools::substr($description, 0, 400);
+        }
+        // An automatic rule has no code, so it stays a line of the summary instead of a code the customer entered.
+        if ('' !== $code) {
+            $promotion->code = Tools::substr($code, 0, 100);
+        }
+
+        return $promotion;
     }
 
     private function isFoodProduct(int $productId): bool
@@ -982,27 +1103,6 @@ class VoucherlyCheckout
         $foodCategoryId = (int) Configuration::get('VOUCHERLY_FOOD_CATEGORY');
 
         return 0 === $foodCategoryId || in_array($foodCategoryId, $categoryIds, true);
-    }
-
-    /**
-     * @return PaymentDiscountRequest[]
-     */
-    private function getPaymentDiscounts(Cart $cart): array
-    {
-        $discounts = [];
-
-        foreach ($cart->getCartRules() as $rule) {
-            if ($rule['value_real'] > 0) {
-                $discount = new PaymentDiscountRequest();
-                $discount->discountName = $rule['name'];
-                $discount->discountDescription = $rule['description'];
-                $discount->amount = (int) round($rule['value_real'] * 100);
-
-                $discounts[] = $discount;
-            }
-        }
-
-        return $discounts;
     }
 
     private function calculateTaxRate($taxAmount, $netAmount): float
