@@ -747,7 +747,7 @@ class Voucherly extends PaymentModule
         }
 
         try {
-            $this->createVoucherlyClient($apiKey)->payments->checkout(new VoucherlyApi\Request\CreatePaymentRequest());
+            $this->createVoucherlyClient($apiKey)->payments->checkout(new VoucherlyApi\Request\PaymentCheckoutRequest());
         } catch (VoucherlyApi\Exception\ApiException $ex) {
             return 401 !== $ex->getStatusCode();
         } catch (Exception $ex) {
@@ -806,7 +806,7 @@ class Voucherly extends PaymentModule
      */
     public function fetchCatalog($store): VoucherlyApi\Model\PaymentCheckout
     {
-        $request = new VoucherlyApi\Request\CreatePaymentRequest();
+        $request = new VoucherlyApi\Request\PaymentCheckoutRequest();
         if ($store instanceof VoucherlyApi\Request\CreatePaymentRequestStore) {
             $request->store = $store;
         } elseif (null !== $store) {

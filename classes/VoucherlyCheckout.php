@@ -35,6 +35,7 @@ use VoucherlyApi\Request\CreatePaymentRequest;
 use VoucherlyApi\Request\CreatePaymentRequestCompany;
 use VoucherlyApi\Request\CreatePaymentRequestCustomer;
 use VoucherlyApi\Request\CreatePaymentRequestStore;
+use VoucherlyApi\Request\PaymentCheckoutRequest;
 use VoucherlyApi\Request\PaymentDiscountRequest;
 use VoucherlyApi\Request\PaymentLineRequest;
 use VoucherlyApi\Request\PaymentLineRequestProduct;
@@ -264,9 +265,9 @@ class VoucherlyCheckout
     }
 
     // The body of the cart's Payment without what Voucherly ignores here, and with the configuration of the rows and the day the prepaid quota is counted on, in the shop's timezone.
-    private function getCartCheckoutRequest(Cart $cart): CreatePaymentRequest
+    private function getCartCheckoutRequest(Cart $cart): PaymentCheckoutRequest
     {
-        $request = new CreatePaymentRequest();
+        $request = new PaymentCheckoutRequest();
 
         $store = $this->getPaymentStore($cart);
         if ($store instanceof CreatePaymentRequestStore) {
